@@ -1,0 +1,102 @@
+<p align="center"><img src="rider-plugin/src/main/resources/icons/toolWindow.svg" width="64" alt="P4Deck"></p>
+
+<h1 align="center">P4Deck</h1>
+
+<p align="center">A P4V-style Perforce workbench for JetBrains Rider.</p>
+
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
+
+![P4Deck: changelists and a changelist diff](docs/images/overview.png)
+
+The Perforce integration bundled with JetBrains IDEs is built around the IDE's own change tracking:
+files opened outside the IDE (by a script, P4V or an AI agent) show up late, there is no way to jump
+to a changelist by number, and diffs are a few clicks away. P4Deck asks the Perforce server directly,
+the way P4V does, and puts changelists and their diffs one click away.
+
+> Status: early. Developed and tested on Rider 2026.3 on Windows. It only depends on the IntelliJ
+> platform, so other JetBrains IDEs may work but are untested.
+
+## Features
+
+**Changelists**
+- Pending and Submitted tabs, queried from the server (no local disk scan). Pending changes of
+  your workspace refresh every few seconds, so files opened from the command line appear at once.
+- Scopes like P4V: this workspace, all my workspaces, everyone; a drop-down switches workspace.
+- Filters on description, author, workspace, path or branch, change number, date and shelved state,
+  combined with AND or OR.
+- Icons follow P4V: your changes are red with open files and blue without, other workspaces are
+  black, submitted ones grey; a folder badge marks shelved files.
+- The usual context menu: new changelist, edit description, move files, shelve / unshelve / delete
+  shelf, revert unchanged, revert, submit, delete, file history, details.
+- **Go to Changelist** by number; the Lookup tab keeps any changelist at hand.
+
+**Diffs**
+- A whole changelist opens as one diff tab, file after file. For pending changes the right side is
+  the real workspace file, so Go to Declaration, Find Usages and Rider's semantic highlighting work.
+- Jumping into another file of the changelist opens that file's diff; **Back / Forward** return to
+  where the jump started.
+- Enclosing scopes stay pinned at the top; **Changed Symbols** lists the functions and types touched.
+- **Compare with Revision…** diffs a file against any revision in its history, from the changelist
+  menu, the editor, its tab or the project view. Compare with Have / Head are there too.
+
+<img src="docs/images/diff.png" alt="A changelist diff: the base revision on the left, the workspace file on the right" width="900">
+
+**Swarm reviews**
+- When the server sets `P4.Swarm.URL` (as P4V expects), changelists in review get a badge:
+  needs review, needs revision, approved or closed.
+- Open Review in Browser, **Update Review** (re-shelve and add a version, like P4V) and Request
+  Review. Requests use the logged-in Perforce user and ticket; there is nothing else to configure.
+
+<img src="docs/images/swarm-menu.png" alt="Swarm submenu on a changelist in review" width="480">
+
+**Endpoints for tools and agents**, on the IDE's built-in web server (port 63342 by default):
+
+| Request | Does |
+| --- | --- |
+| `GET /api/p4deck/open?path=<depot or local path>&line=<n>` | Opens a file at a line |
+| `GET /api/p4deck/diff?cl=<n>&path=<file>&line=<n>` | Opens a changelist diff at a file |
+| `GET /api/p4deck/change?cl=<n>` | Shows a changelist in the tool window |
+| `GET /api/p4deck/swarm?cl=<n>` | Returns the changelist's Swarm review as JSON |
+| `POST /api/p4deck/swarm?cl=<n>&action=update` | Re-shelves and updates its review |
+| `POST /api/p4deck/swarm?cl=<n>&action=request` | Shelves and requests a review |
+
+Requests from web pages go through the IDE's origin check. Paths are resolved through Perforce, so
+only files mapped in the current workspace can be opened.
+
+P4Deck runs alongside the bundled Perforce plugin; keep that one for check-out on edit.
+
+## Install
+
+1. Download `p4deck-rider-<version>.zip` from [Releases](../../releases).
+2. In Rider: **Settings | Plugins | ⚙ | Install Plugin from Disk…**, pick the zip, restart.
+3. Make sure the `p4` command-line client is on `PATH` and the project has a Perforce connection
+   (`P4CONFIG`, `p4 set` or environment variables), then open the **P4Deck** tool window.
+
+## Build
+
+Requirements: a local Rider installation (2026.3 or later; its bundled JBR works as the JDK).
+
+```shell
+cd rider-plugin
+./gradlew buildPlugin -PriderPath=<path to Rider installation>
+```
+
+The zip is written to `rider-plugin/build/distributions/`. `./gradlew runIde -PriderPath=...`
+starts a sandboxed Rider with the plugin; `-PrunIdeProject=<folder>` opens a project in it.
+`riderPath` can also be set once in `~/.gradle/gradle.properties`.
+
+## Contributing
+
+Issues and pull requests are welcome. Enable the repository hooks once:
+
+```shell
+git config core.hooksPath .githooks
+```
+
+The hooks run `scripts/check-leaks.mjs`, which rejects absolute local paths, private hosts, email
+addresses and a non-noreply commit email, plus any words you list in `~/.p4deck/leakwords.txt`
+(kept outside the repository). Test data must be invented, for example `//depot/main/...`.
+
+## License
+
+[Apache License 2.0](LICENSE)

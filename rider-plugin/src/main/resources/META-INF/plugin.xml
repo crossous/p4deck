@@ -1,0 +1,73 @@
+<idea-plugin>
+    <id>dev.p4deck</id>
+    <name>P4Deck</name>
+    <vendor>P4Deck contributors</vendor>
+    <description><![CDATA[
+    A P4V-style Perforce workbench inside the IDE.
+    <ul>
+      <li>Pending, shelved and submitted changelists queried from the server and refreshed every few seconds.</li>
+      <li>P4V-style icons, scopes, filters and changelist menu; Go to Changelist by number.</li>
+      <li>Whole-changelist diffs in an editor tab; the right side is the real workspace file, with Back / Forward across jumps.</li>
+      <li>Compare a file with its have, head or any earlier revision.</li>
+      <li>Swarm review badges, Update Review and Request Review.</li>
+      <li>Local HTTP endpoints so tools and agents can open files, changelists and diffs, and update reviews.</li>
+    </ul>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="P4Deck" anchor="left" secondary="false" icon="/icons/toolWindow.svg"
+                    factoryClass="dev.p4deck.ui.P4DeckToolWindowFactory"/>
+        <notificationGroup id="P4Deck" displayType="BALLOON"/>
+        <httpRequestHandler implementation="dev.p4deck.rest.P4DeckRestService"/>
+        <diff.DiffExtension implementation="dev.p4deck.diff.P4DeckDiffExtension"/>
+        <actionPromoter implementation="dev.p4deck.diff.DiffNavigationPromoter"/>
+    </extensions>
+
+    <actions>
+        <action id="P4Deck.DiffBack" class="dev.p4deck.diff.DiffBackAction" use-shortcut-of="Back"
+                text="Back (Changelist Diff)" description="Return to the diff position the last jump started from"/>
+        <action id="P4Deck.DiffForward" class="dev.p4deck.diff.DiffForwardAction" use-shortcut-of="Forward"
+                text="Forward (Changelist Diff)" description="Redo the jump undone by Back"/>
+        <group id="P4Deck.Actions" text="P4Deck" popup="true">
+            <add-to-group group-id="VcsGroups" anchor="last"/>
+            <action id="P4Deck.GoToChangelist" class="dev.p4deck.actions.GoToChangelistAction"
+                    text="Go to Changelist…" description="Find a Perforce changelist by number"
+                    icon="AllIcons.Vcs.Changelist">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift B"/>
+            </action>
+            <action id="P4Deck.NewChangelist" class="dev.p4deck.actions.NewChangelistAction"
+                    text="New Changelist…" description="Create an empty pending changelist in the current workspace"
+                    icon="AllIcons.General.Add"/>
+            <action id="P4Deck.CompareWithHave" class="dev.p4deck.actions.CompareWithHaveAction"
+                    text="Compare with Have Revision" description="Diff the current file against the revision synced to this workspace">
+                <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
+                <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift D"/>
+            </action>
+            <action id="P4Deck.ShowInChangelistDiff" class="dev.p4deck.diff.ShowInChangelistDiffAction"
+                    text="Show in Changelist Diff" description="Open the diff of the changelist this file is opened in, at the caret line"
+                    icon="AllIcons.Actions.Diff">
+                <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
+                <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            </action>
+            <action id="P4Deck.ChangedSymbols" class="dev.p4deck.diff.ChangedSymbolsAction"
+                    text="Changed Symbols…" description="Functions and types touched by the changes in this diff"
+                    icon="AllIcons.Nodes.Method"/>
+            <group id="P4Deck.DiffOptions" class="dev.p4deck.diff.DiffOptionsGroup"
+                   text="P4Deck Diff Options" description="P4Deck options for changelist diffs"/>
+            <action id="P4Deck.CompareWithHead" class="dev.p4deck.actions.CompareWithHeadAction"
+                    text="Compare with Head Revision" description="Diff the current file against the latest depot revision">
+                <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
+            </action>
+            <action id="P4Deck.CompareWithRevision" class="dev.p4deck.actions.CompareWithPickedRevisionAction"
+                    text="Compare with Revision…" description="Diff the current file against a revision picked from its history"
+                    icon="AllIcons.Actions.Diff">
+                <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
+                <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+                <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+            </action>
+        </group>
+    </actions>
+</idea-plugin>

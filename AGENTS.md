@@ -1,0 +1,37 @@
+# Agent guide
+
+P4Deck is an open-source project. Everything committed here must be generic.
+
+## Hard rules
+
+- Never commit names, hosts, depot paths, changelist numbers, file paths, screenshots or code from
+  any private project or machine. Test data and demo content must be invented (for example
+  `//depot/main/...`, users `alice` / `bob`).
+- Never write absolute local paths in code, docs or build files. Machine-specific values go in
+  `~/.gradle/gradle.properties`.
+- Commits use a GitHub noreply email. Run `node scripts/check-leaks.mjs` before committing; the
+  pre-commit and commit-msg hooks (`git config core.hooksPath .githooks`) do this too.
+- Swarm and Perforce tickets are secrets: never log, print or store them.
+
+## Layout
+
+- `rider-plugin/` – the plugin (package `dev.p4deck`), built with the IntelliJ Platform Gradle
+  Plugin 2.x against a local Rider installation (`-PriderPath=...`).
+  - `p4/` – runs the `p4` CLI with `-ztag -Mj` and parses JSON records. All queries go to the server;
+    nothing scans the workspace.
+  - `ui/` – the P4Deck tool window, changelist menus and dialogs.
+  - `diff/` – changelist and revision diffs (base revision via `p4 print`, right side is the local
+    document), diff navigation history, pinned scopes, Changed Symbols.
+  - `swarm/` – Swarm review look-up, update and request through Swarm's REST API.
+  - `actions/` – IDE actions (Go to Changelist, Compare with Have / Head / Revision).
+  - `rest/` – handlers on the IDE's built-in web server (`/api/p4deck/...`).
+- `scripts/check-leaks.mjs` – the leak check run by the git hooks.
+- `docs/images/` – README screenshots, taken from an invented demo project only.
+
+## Build and check
+
+```shell
+cd rider-plugin
+./gradlew buildPlugin test
+./gradlew runIde
+```

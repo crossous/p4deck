@@ -1,0 +1,36 @@
+# Build outputs
+build/
+out/
+dist/
+.gradle/
+.kotlin/
+node_modules/
+
+# IDE
+.idea/
+*.iml
+
+# Local-only files; never commit personal configuration
+*.local.*
+.reviewlens/
+.intellijPlatform/
+*.log
+
+# Perforce and other local connection settings (may hold hosts, users or tickets)
+.p4config
+.p4config.*
+p4config.txt
+.p4tickets
+.p4enviro
+.p4ignore.local
+.env
+.env.*
+
+# Agent and editor scratch
+.claude/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Leak-check word lists are private
+leakwords.txt

@@ -1,0 +1,158 @@
+package dev.p4deck.query
+
+import dev.p4deck.p4.ChangeFile
+import dev.p4deck.p4.Changelist
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+enum class Op(val label: String) {
+    CONTAINS("contains"),
+    NOT_CONTAINS("does not contain"),
+    EQUALS("is"),
+    NOT_EQUALS("is not"),
+    STARTS_WITH("starts with"),
+    REGEX("matches regex"),
+    GREATER_OR_EQUAL("≥"),
+    LESS_OR_EQUAL("≤"),
+    UNDER("is under"),
+    NOT_UNDER("is not under"),
+    AFTER("on or after"),
+    BEFORE("on or before"),
+    YES("yes"),
+    NO("no");
+
+    override fun toString() = label
+}
+
+enum class Field(val label: String, val ops: List<Op>, val hint: String) {
+    DESCRIPTION("Description", listOf(Op.CONTAINS, Op.NOT_CONTAINS, Op.EQUALS, Op.NOT_EQUALS, Op.STARTS_WITH, Op.REGEX), "text"),
+    USER("Author", listOf(Op.EQUALS, Op.NOT_EQUALS, Op.CONTAINS, Op.NOT_CONTAINS), "user name"),
+    WORKSPACE("Workspace", listOf(Op.EQUALS, Op.NOT_EQUALS, Op.CONTAINS, Op.NOT_CONTAINS), "workspace name"),
+    PATH("Path / Branch", listOf(Op.UNDER, Op.NOT_UNDER, Op.CONTAINS, Op.NOT_CONTAINS), "//depot/branch or file name"),
+    NUMBER("Change", listOf(Op.EQUALS, Op.NOT_EQUALS, Op.GREATER_OR_EQUAL, Op.LESS_OR_EQUAL), "change number"),
+    DATE("Date", listOf(Op.AFTER, Op.BEFORE), "yyyy-mm-dd"),
+    SHELVED("Has shelved files", listOf(Op.YES, Op.NO), "");
+
+    override fun toString() = label
+}
+
+data class Condition(val field: Field = Field.DESCRIPTION, val op: Op = Op.CONTAINS, val value: String = "") {
+    val isComplete: Boolean get() = this.field == Field.SHELVED || value.isNotBlank()
+
+    /** True when the condition needs each change's file list. */
+    val needsFiles: Boolean get() = this.field == Field.PATH
+
+    fun describe(): String = if (field == Field.SHELVED) "${field.label}: ${op.label}" else "${field.label} ${op.label} \"$value\""
+}
+
+/** Server-side arguments for `p4 changes` derived from a filter. */
+data class Pushdown(val user: String? = null, val client: String? = null, val path: String? = null, val dateRange: String? = null) {
+    /** Path argument combining the path and the date range, or null when neither is set. */
+    fun pathArgument(defaultPath: String?): String? {
+        val base = path ?: defaultPath ?: if (dateRange != null) "//..." else return null
+        return if (dateRange != null) "$base$dateRange" else base
+    }
+}
+
+/**
+ * A set of conditions combined with AND ([matchAll]) or OR. Evaluated client-side on every change;
+ * with AND, equality on author/workspace, "is under" on a path and date bounds are also pushed to
+ * `p4 changes` so the server returns the relevant changes instead of only the newest ones.
+ */
+data class ChangeFilter(val conditions: List<Condition> = emptyList(), val matchAll: Boolean = true) {
+    val active: List<Condition> get() = conditions.filter { it.isComplete }
+    val isEmpty: Boolean get() = active.isEmpty()
+    val needsFiles: Boolean get() = active.any { it.needsFiles }
+
+    fun summary(): String = active.joinToString(if (matchAll) " AND " else " OR ") { it.describe() }
+
+    fun pushdown(): Pushdown {
+        if (!matchAll) return Pushdown()
+        val c = active
+        val user = c.firstOrNull { it.field == Field.USER && it.op == Op.EQUALS }?.value?.trim()
+        val client = c.firstOrNull { it.field == Field.WORKSPACE && it.op == Op.EQUALS }?.value?.trim()
+        val path = c.firstOrNull { it.field == Field.PATH && it.op == Op.UNDER }?.value?.let(::toPathSpec)
+        val after = c.filter { it.field == Field.DATE && it.op == Op.AFTER }.mapNotNull { p4Date(it.value) }.maxOrNull()
+        val before = c.filter { it.field == Field.DATE && it.op == Op.BEFORE }.mapNotNull { p4Date(it.value) }.minOrNull()
+        val range = when {
+            after != null || before != null -> "@${after ?: "1970/01/01"},@${before?.let { "$it:23:59:59" } ?: "now"}"
+            else -> null
+        }
+        return Pushdown(user, client, path, range)
+    }
+
+    fun matches(change: Changelist, files: List<ChangeFile>?): Boolean {
+        val c = active
+        if (c.isEmpty()) return true
+        return if (matchAll) c.all { matches(it, change, files) } else c.any { matches(it, change, files) }
+    }
+
+    companion object {
+        fun matches(c: Condition, change: Changelist, files: List<ChangeFile>?): Boolean {
+            val v = c.value.trim()
+            return when (c.field) {
+                Field.DESCRIPTION -> text(c.op, change.description, v)
+                Field.USER -> text(c.op, change.user, v)
+                Field.WORKSPACE -> text(c.op, change.client, v)
+                Field.NUMBER -> number(c.op, change.number.toLongOrNull(), v.toLongOrNull())
+                Field.DATE -> {
+                    val day = parseDay(v) ?: return true
+                    val t = change.time * 1000
+                    if (c.op == Op.AFTER) t >= day else t < day + DAY_MS
+                }
+                Field.SHELVED -> (c.op == Op.YES) == change.shelved
+                Field.PATH -> {
+                    val paths = files?.map { it.depotPath } ?: return true
+                    val prefix = v.removeSuffix("...").trimEnd('/')
+                    when (c.op) {
+                        Op.UNDER -> paths.any { it.startsWith("$prefix/", ignoreCase = true) || it.equals(prefix, true) }
+                        Op.NOT_UNDER -> paths.none { it.startsWith("$prefix/", ignoreCase = true) || it.equals(prefix, true) }
+                        Op.CONTAINS -> paths.any { it.contains(v, ignoreCase = true) }
+                        Op.NOT_CONTAINS -> paths.none { it.contains(v, ignoreCase = true) }
+                        else -> true
+                    }
+                }
+            }
+        }
+
+        private fun text(op: Op, actual: String, v: String): Boolean = when (op) {
+            Op.CONTAINS -> actual.contains(v, ignoreCase = true)
+            Op.NOT_CONTAINS -> !actual.contains(v, ignoreCase = true)
+            Op.EQUALS -> actual.trim().equals(v, ignoreCase = true)
+            Op.NOT_EQUALS -> !actual.trim().equals(v, ignoreCase = true)
+            Op.STARTS_WITH -> actual.trimStart().startsWith(v, ignoreCase = true)
+            Op.REGEX -> runCatching { Regex(v, RegexOption.IGNORE_CASE).containsMatchIn(actual) }.getOrDefault(false)
+            else -> true
+        }
+
+        private fun number(op: Op, actual: Long?, v: Long?): Boolean {
+            if (v == null) return true
+            if (actual == null) return op == Op.NOT_EQUALS
+            return when (op) {
+                Op.EQUALS -> actual == v
+                Op.NOT_EQUALS -> actual != v
+                Op.GREATER_OR_EQUAL -> actual >= v
+                Op.LESS_OR_EQUAL -> actual <= v
+                else -> true
+            }
+        }
+
+        private const val DAY_MS = 24L * 3600 * 1000
+
+        private fun parseDay(v: String): Long? = runCatching {
+            SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { isLenient = false }.parse(v.trim().replace('/', '-')).time
+        }.getOrNull()
+
+        private fun p4Date(v: String): String? = parseDay(v)?.let { SimpleDateFormat("yyyy/MM/dd", Locale.ROOT).format(it) }
+
+        /** `//depot/main` → `//depot/main/...`; a path that already ends in `...` or names a file is kept. */
+        fun toPathSpec(v: String): String {
+            val t = v.trim().trimEnd('/')
+            return when {
+                t.endsWith("...") -> t
+                t.substringAfterLast('/').contains('.') -> t
+                else -> "$t/..."
+            }
+        }
+    }
+}
