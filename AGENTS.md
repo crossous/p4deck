@@ -25,6 +25,12 @@ P4Deck is an open-source project. Everything committed here must be generic.
   - `swarm/` – Swarm review look-up, update and request through Swarm's REST API.
   - `actions/` – IDE actions (Go to Changelist, Compare with Have / Head / Revision).
   - `rest/` – handlers on the IDE's built-in web server (`/api/p4deck/...`).
+  - `review/` – the Review tab: model of the review files, panel, read state.
+- `review/` – `p4review`, the review CLI (Node 22+, plain ESM JavaScript with `// @ts-check`, no
+  dependencies). `collect` writes diff.json, `validate` checks a review.json against it, `render`
+  writes HTML / Markdown, `open` posts to `/api/p4deck/review`. Formats in `review/schema/`; tests
+  use a fake p4 (`test/fixtures/mock-p4.mjs`, selected with `P4REVIEW_P4`).
+- `skills/p4-review/` – the agent skill that drives `p4review`. Keep it project-neutral.
 - `scripts/check-leaks.mjs` – the leak check run by the git hooks.
 - `docs/images/` – README screenshots, taken from an invented demo project only.
 
@@ -34,4 +40,6 @@ P4Deck is an open-source project. Everything committed here must be generic.
 cd rider-plugin
 ./gradlew buildPlugin test
 ./gradlew runIde
+cd ../review
+npm test
 ```

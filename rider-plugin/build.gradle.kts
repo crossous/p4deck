@@ -21,6 +21,8 @@ dependencies {
         local(riderPath)
         // Built-in web server, for links from review documents (RestService).
         bundledModule("intellij.platform.builtInServer.impl")
+        // Embedded browser for review figures; optional at run time (see plugin.xml).
+        bundledPlugin("com.intellij.modules.jcef")
     }
     testImplementation(kotlin("test"))
     testImplementation("org.junit.jupiter:junit-jupiter:5.13.4")

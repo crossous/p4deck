@@ -36,12 +36,13 @@ class P4DiffProducer(
     private val kind: ChangeKind,
     val file: ChangeFile,
     private val localPath: String?,
-    /** 1-based line on the right side to scroll to, if any. */
+    /** 1-based line to scroll to, if any, on [scrollSide]. */
     private val scrollToLine: Int? = null,
     /** The whole changelist, for diff-to-diff navigation and the diff enhancements. */
     private val details: ChangeDetails? = null,
     /** A file spec (`//depot/file#3`) for the left side instead of the changelist's own base. */
     private val baseOverride: String? = null,
+    private val scrollSide: Side = Side.RIGHT,
 ) : DiffRequestProducer {
 
     override fun getName(): String = file.depotPath
@@ -67,7 +68,7 @@ class P4DiffProducer(
             else -> revisionContent(service, "${file.depotPath}#${file.rev}")
         }
         val request = SimpleDiffRequest(title, left, right, base ?: "(new file)", rightTitle())
-        scrollToLine?.let { request.putUserData(DiffUserDataKeys.SCROLL_TO_LINE, Pair.create(Side.RIGHT, (it - 1).coerceAtLeast(0))) }
+        scrollToLine?.let { request.putUserData(DiffUserDataKeys.SCROLL_TO_LINE, Pair.create(scrollSide, (it - 1).coerceAtLeast(0))) }
         details?.let { request.putUserData(P4DeckDiffInfo.KEY, P4DeckDiffInfo(it, file, baseOverride)) }
         request.putUserData(DiffUserDataKeys.CONTEXT_ACTIONS, CONTEXT_ACTION_IDS.mapNotNull { ActionManager.getInstance().getAction(it) })
         return request
