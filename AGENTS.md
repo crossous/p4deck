@@ -32,6 +32,8 @@ P4Deck is an open-source project. Everything committed here must be generic.
   use a fake p4 (`test/fixtures/mock-p4.mjs`, selected with `P4REVIEW_P4`).
 - `skills/p4-review/` – the agent skill that drives `p4review`. Keep it project-neutral.
 - `scripts/check-leaks.mjs` – the leak check run by the git hooks.
+- `CHANGELOG.md` – one section per version; the section of the version being built becomes the
+  plugin's change notes on JetBrains Marketplace.
 - `docs/images/` – README screenshots, taken from an invented demo project only.
 
 ## Build and check
@@ -43,3 +45,12 @@ cd rider-plugin
 cd ../review
 npm test
 ```
+
+## Release
+
+1. Bump `version` in `rider-plugin/build.gradle.kts` and `review/package.json`, and add its
+   `CHANGELOG.md` section.
+2. Merge to `main`, then push a `v<version>` tag. The `plugin` workflow builds, verifies, signs and
+   uploads the plugin to JetBrains Marketplace (secrets `P4DECK_CERTIFICATE_CHAIN`,
+   `P4DECK_PRIVATE_KEY`, `P4DECK_PRIVATE_KEY_PASSWORD`, `P4DECK_PUBLISH_TOKEN`).
+3. Create the GitHub release with the zip from that workflow.
