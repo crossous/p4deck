@@ -126,13 +126,24 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
     private fun swarmTask(title: String, body: () -> SwarmOps.Result) {
         object : Task.Backgroundable(project, title, false) {
             var result: SwarmOps.Result? = null
-            override fun run(indicator: ProgressIndicator) { result = body() }
+            override fun run(indicator: ProgressIndicator) {
+                indicator.text = title
+                result = body()
+            }
+            override fun onCancel() {
+                notifyInfo(project, "$title was cancelled")
+            }
             override fun onSuccess() {
-                result?.let { notifyInfo(project, it.message + (it.url?.let { u -> " — $u" } ?: "")) }
+                result?.let {
+                    notifyInfo(project, it.message + (it.url?.let { u -> " — $u" } ?: ""))
+                    // Like P4V: show the review once it is requested or updated.
+                    it.url?.let(BrowserUtil::browse)
+                }
                 service.changed()
                 tree.component.repaint()
             }
             override fun onThrowable(error: Throwable) {
+                com.intellij.openapi.diagnostic.logger<ChangeActions>().info("$title failed: ${error.javaClass.simpleName}: ${error.message}")
                 notifyError(project, "$title failed", error)
                 service.changed()
             }
@@ -154,6 +165,7 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
                 service.changed()
             }
             override fun onThrowable(error: Throwable) {
+                com.intellij.openapi.diagnostic.logger<ChangeActions>().info("$title failed: ${error.javaClass.simpleName}: ${error.message}")
                 notifyError(project, "$title failed", error)
                 service.changed()
             }

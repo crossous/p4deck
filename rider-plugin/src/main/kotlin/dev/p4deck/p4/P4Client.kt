@@ -23,9 +23,13 @@ class P4Client(
 ) {
     private val globalArgs: List<String> get() = if (clientName.isNullOrBlank()) emptyList() else listOf("-c", clientName)
 
-    /** Runs a tagged command and returns its data records. Server errors throw [P4Exception]. */
-    fun run(vararg args: String, stdinLines: List<String>? = null): List<JsonObject> {
-        val prefix = if (stdinLines != null) listOf("-x", "-") else emptyList()
+    /**
+     * Runs a tagged command and returns its data records. Server errors throw [P4Exception].
+     * [program] overrides the program name the server sees (`-zprog`), which triggers may check.
+     */
+    fun run(vararg args: String, stdinLines: List<String>? = null, program: String? = null): List<JsonObject> {
+        val prefix = (if (program != null) listOf("-zprog=$program") else emptyList()) +
+            (if (stdinLines != null) listOf("-x", "-") else emptyList())
         val stdin = stdinLines?.joinToString("") { it + "\n" }?.toByteArray(Charsets.UTF_8)
         val output = exec(listOf("-ztag", "-Mj") + prefix + args, stdin)
         return parseRecords(String(output, Charsets.UTF_8))
