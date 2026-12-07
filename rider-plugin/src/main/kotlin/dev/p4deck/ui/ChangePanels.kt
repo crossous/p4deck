@@ -52,6 +52,7 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
         border = JBUI.Borders.empty(2, 6)
     }
     private val props get() = PropertiesComponent.getInstance(project)
+    private val scrollPane = ScrollPaneFactory.createScrollPane(tree.component, true)
 
     var filter: ChangeFilter = FilterBar.fromJson(props.getValue("p4deck.filter.$key"))
         private set
@@ -61,6 +62,7 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
         val group = DefaultActionGroup().apply {
             add(DumbAwareAction.create("Refresh", AllIcons.Actions.Refresh) { refresh() })
             add(StopAction())
+            add(LoadMoreAction())
             add(SearchToggle())
             add(ActionManager.getInstance().getAction("P4Deck.GoToChangelist"))
             addSeparator()
@@ -76,10 +78,16 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
         tree.onChangeDoubleClick = { P4DeckUi.getInstance(project).showInLookup(it) }
         val body = JPanel(BorderLayout()).apply {
             add(filterBar, BorderLayout.NORTH)
-            add(ScrollPaneFactory.createScrollPane(tree.component, true), BorderLayout.CENTER)
+            add(scrollPane, BorderLayout.CENTER)
             add(status, BorderLayout.SOUTH)
         }
         setContent(body)
+        // Near the end of the list, the next page loads by itself.
+        scrollPane.verticalScrollBar.addAdjustmentListener {
+            val bar = scrollPane.verticalScrollBar
+            val scrollable = bar.maximum > bar.visibleAmount
+            if (scrollable && canLoadMore && bar.value + bar.visibleAmount >= bar.maximum - JBUI.scale(48)) loadMore()
+        }
         project.messageBus.connect(this).subscribe(WorkspaceListener.TOPIC, WorkspaceListener {
             ApplicationManager.getApplication().invokeLater({ onWorkspaceChanged() }, project.disposed)
         })
@@ -107,7 +115,9 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
 
     protected fun limitText(result: QueryResult): String = when {
         result.cancelled -> " · stopped after reading ${result.scanned} changes" +
-            (if (result.reachedTime > 0) ", back to ${day(result.reachedTime)}" else "")
+            (if (result.reachedTime > 0) ", back to ${day(result.reachedTime)}" else "") +
+            (if (result.nextBelow != null) "; Load More continues" else "")
+        result.limited && result.nextBelow != null -> " · more: scroll down or Load More"
         result.limited -> " · newest ${limit()} only, narrow the filter, time range or scope"
         result.scanned > result.changes.size -> " · ${result.scanned} read"
         else -> ""
@@ -129,10 +139,14 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
      * bar) and shows the result. Cancelling keeps what was found so far; a newer load replaces
      * an older one.
      */
-    protected fun load(what: String, query: (ProgressIndicator) -> QueryResult) {
+    protected fun load(what: String, append: Boolean = false, query: (ProgressIndicator) -> QueryResult) {
         running?.cancel()
         val gen = ++generation
-        setStatus("Loading $what…")
+        if (!append) {
+            nextBelow = null
+            scannedTotal = 0
+        }
+        setStatus(if (append) "Loading more $what…" else "Loading $what…")
         ProgressManager.getInstance().run(object : Task.Backgroundable(project, "P4Deck: loading $what", true) {
             private var result: Result<QueryResult>? = null
 
@@ -154,7 +168,7 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
                 val r = result
                 when {
                     r == null -> setStatus("Stopped at ${now()}")
-                    r.isSuccess -> show(r.getOrThrow(), what)
+                    r.isSuccess -> show(r.getOrThrow(), what, append)
                     else -> {
                         tree.setChanges(emptyList(), "Error: ${r.exceptionOrNull()?.message}")
                         setStatus("Load failed at ${now()}")
@@ -171,6 +185,16 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
 
     val isLoading: Boolean get() = running != null
 
+    /** Where the next page of a limited query starts; null when there is no more. */
+    protected var nextBelow: Long? = null
+        private set
+    private var scannedTotal = 0
+
+    val canLoadMore: Boolean get() = nextBelow != null && !isLoading
+
+    /** Loads the page after the shown changes; tabs that page override it. */
+    open fun loadMore() {}
+
     /** Reports scan progress in the status line while a load runs. */
     protected fun progressStatus(what: String, indicator: ProgressIndicator, p: dev.p4deck.p4.ScanProgress) {
         val text = "Reading $what… ${p.scanned} read, ${p.matched} matching" +
@@ -179,16 +203,21 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
         ApplicationManager.getApplication().invokeLater({ if (running === indicator) setStatus("$text  (Stop to keep these)") }, project.disposed)
     }
 
-    private fun show(r: QueryResult, what: String) {
+    private fun show(r: QueryResult, what: String, append: Boolean) {
         // Changes of this workspace: take the open files from the live snapshot, so their icons
         // show whether they have files.
         val live = P4Service.getInstance(project).pending
         val local = live.changes.mapTo(HashSet()) { it.number }
-        tree.setChanges(arrange(r.changes.map {
+        val nodes = r.changes.map {
             ChangeNode(it, if (it.status == "pending" && it.number in local)
                 ChangeDetails(it, ChangeKind.PENDING_LOCAL, live.files[it.number].orEmpty()) else null)
-        }))
-        setStatus("${r.changes.size} $what${scopeText()}${limitText(r)}${filterText()} · ${now()}")
+        }
+        if (append) tree.appendChanges(nodes) else tree.setChanges(arrange(nodes))
+        nextBelow = r.nextBelow
+        scannedTotal += r.scanned
+        val shown = tree.changeNodes().size
+        setStatus("$shown $what${scopeText()}${limitText(r.copy(scanned = scannedTotal, changes = tree.changeNodes().map { it.change }))}" +
+            "${filterText()} · ${now()}")
     }
 
     abstract fun refresh()
@@ -215,6 +244,13 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
         override fun getActionUpdateThread() = ActionUpdateThread.EDT
         override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = isLoading }
         override fun actionPerformed(e: AnActionEvent) = stop()
+    }
+
+    /** Loads the next page; shown while there is one. */
+    private inner class LoadMoreAction : DumbAwareAction("Load More", "Load the next page of changes", AllIcons.Actions.Download) {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = canLoadMore }
+        override fun actionPerformed(e: AnActionEvent) = loadMore()
     }
 
     /** A toolbar drop-down that picks one of [values]. */
@@ -320,10 +356,19 @@ class SubmittedPanel(project: Project) : ChangesPanel(project, "submitted") {
 
     override fun refresh() {
         loaded = true
+        query(null)
+    }
+
+    override fun loadMore() {
+        val below = nextBelow ?: return
+        if (!isLoading) query(below)
+    }
+
+    private fun query(below: Long?) {
         val what = "submitted changes"
         val since = range.since()
-        load(what) { indicator ->
-            P4Service.getInstance(project).querySubmitted(scope, filter, limit(), since, { indicator.isCanceled }) {
+        load(what, append = below != null) { indicator ->
+            P4Service.getInstance(project).querySubmitted(scope, filter, limit(), since, { indicator.isCanceled }, below) {
                 progressStatus(what, indicator, it)
             }
         }

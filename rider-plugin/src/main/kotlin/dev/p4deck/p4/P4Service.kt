@@ -68,6 +68,8 @@ data class QueryResult(
     val scanned: Int = changes.size,
     val cancelled: Boolean = false,
     val reachedTime: Long = 0,
+    /** For a limited Submitted query: pass as `below` to read the next page of matches. */
+    val nextBelow: Long? = null,
 )
 
 /** Progress of a submitted-changes scan, reported after each page. */
@@ -229,6 +231,8 @@ class P4Service(private val project: Project) : Disposable {
         max: Int,
         since: Long? = null,
         isCancelled: () -> Boolean = { false },
+        /** Continues an earlier query: only changes numbered at most this (its [QueryResult.nextBelow]). */
+        startBelow: Long? = null,
         progress: (ScanProgress) -> Unit = {},
     ): QueryResult {
         val me = info()
@@ -236,7 +240,8 @@ class P4Service(private val project: Project) : Disposable {
         val defaultPath = if (scope == SubmittedScope.WORKSPACE) "//${me.client}/..." else null
         val matched = mutableListOf<Changelist>()
         val files = mutableMapOf<String, List<ChangeFile>>()
-        var below: Long? = null
+        var below: Long? = startBelow
+        var first = true
         var scanned = 0
         var reached = 0L
         var more = false
@@ -246,7 +251,8 @@ class P4Service(private val project: Project) : Disposable {
             if (isCancelled()) { cancelled = true; break }
             // The first page is what the list shows without a client-side filter; later pages
             // only feed the filter, so they are larger unless each needs its file lists.
-            val page = if (below == null || filter.needsFiles) max else maxOf(max, SCAN_PAGE)
+            val page = if (first || filter.needsFiles) max else maxOf(max, SCAN_PAGE)
+            first = false
             val args = mutableListOf("changes", "-s", "submitted", "-l", "-m", page.toString())
             push.user?.let { args += listOf("-u", it) }
             push.client?.let { args += listOf("-c", it) }
@@ -270,7 +276,15 @@ class P4Service(private val project: Project) : Disposable {
             below = last - 1
         }
         if (matched.size > max) more = true
-        return QueryResult(matched.take(max), files, more, scanned, cancelled, reached)
+        val shown = matched.take(max)
+        // A limited result continues below the last change shown (a few already read may be read
+        // again); a stopped one below the last page read in full.
+        val next = when {
+            more -> shown.lastOrNull()?.number?.toLongOrNull()?.minus(1)?.takeIf { it > 0 }
+            cancelled -> below
+            else -> null
+        }
+        return QueryResult(shown, files, more, scanned, cancelled, reached, next)
     }
 
     private fun finish(changes: List<Changelist>, filter: ChangeFilter, max: Int): QueryResult {
