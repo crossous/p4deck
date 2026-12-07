@@ -10,6 +10,10 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ex.ComboBoxAction
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.progress.ProcessCanceledException
+import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.progress.ProgressManager
+import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.DumbAwareToggleAction
 import com.intellij.openapi.project.Project
@@ -27,6 +31,7 @@ import dev.p4deck.p4.PendingScope
 import dev.p4deck.p4.PendingSnapshot
 import dev.p4deck.p4.QueryResult
 import dev.p4deck.p4.SubmittedScope
+import dev.p4deck.p4.TimeRange
 import dev.p4deck.p4.WorkspaceListener
 import dev.p4deck.query.ChangeFilter
 import dev.p4deck.settings.P4DeckSettings
@@ -55,6 +60,7 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
     protected fun init(extraActions: List<AnAction>) {
         val group = DefaultActionGroup().apply {
             add(DumbAwareAction.create("Refresh", AllIcons.Actions.Refresh) { refresh() })
+            add(StopAction())
             add(SearchToggle())
             add(ActionManager.getInstance().getAction("P4Deck.GoToChangelist"))
             addSeparator()
@@ -99,33 +105,90 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
 
     protected fun now(): String = SimpleDateFormat("HH:mm:ss").format(Date())
 
-    protected fun limitText(result: QueryResult): String =
-        if (result.limited) " · newest ${limit()} only, narrow the filter or scope" else ""
+    protected fun limitText(result: QueryResult): String = when {
+        result.cancelled -> " · stopped after reading ${result.scanned} changes" +
+            (if (result.reachedTime > 0) ", back to ${day(result.reachedTime)}" else "")
+        result.limited -> " · newest ${limit()} only, narrow the filter, time range or scope"
+        result.scanned > result.changes.size -> " · ${result.scanned} read"
+        else -> ""
+    }
+
+    protected fun day(seconds: Long): String = SimpleDateFormat("yyyy-MM-dd").format(Date(seconds * 1000))
 
     protected fun limit(): Int = P4DeckSettings.getInstance().state.historyLimit
 
-    /** Runs a query in the background and shows the result. */
-    protected fun load(what: String, query: () -> QueryResult) {
+    /** The load in progress; [stop] cancels it. */
+    @Volatile private var running: ProgressIndicator? = null
+    private var generation = 0
+
+    /** Extra status text, such as the time range. */
+    protected open fun scopeText(): String = ""
+
+    /**
+     * Runs a query as a cancellable background task (its progress also shows in the IDE status
+     * bar) and shows the result. Cancelling keeps what was found so far; a newer load replaces
+     * an older one.
+     */
+    protected fun load(what: String, query: (ProgressIndicator) -> QueryResult) {
+        running?.cancel()
+        val gen = ++generation
         setStatus("Loading $what…")
-        ApplicationManager.getApplication().executeOnPooledThread {
-            val result = runCatching(query)
-            ApplicationManager.getApplication().invokeLater({
-                result.onSuccess { r ->
-                    // Changes of this workspace: take the open files from the live snapshot, so
-                    // their icons show whether they have files.
-                    val live = P4Service.getInstance(project).pending
-                    val local = live.changes.mapTo(HashSet()) { it.number }
-                    tree.setChanges(arrange(r.changes.map {
-                        ChangeNode(it, if (it.status == "pending" && it.number in local)
-                            ChangeDetails(it, ChangeKind.PENDING_LOCAL, live.files[it.number].orEmpty()) else null)
-                    }))
-                    setStatus("${r.changes.size} $what${limitText(r)}${filterText()} · ${now()}")
-                }.onFailure {
-                    tree.setChanges(emptyList(), "Error: ${it.message}")
-                    setStatus("Load failed at ${now()}")
+        ProgressManager.getInstance().run(object : Task.Backgroundable(project, "P4Deck: loading $what", true) {
+            private var result: Result<QueryResult>? = null
+
+            override fun run(indicator: ProgressIndicator) {
+                running = indicator
+                indicator.isIndeterminate = true
+                result = try {
+                    Result.success(query(indicator))
+                } catch (e: ProcessCanceledException) {
+                    null
+                } catch (e: Exception) {
+                    Result.failure(e)
                 }
-            }, project.disposed)
-        }
+            }
+
+            override fun onFinished() {
+                if (gen != generation || project.isDisposed) return
+                running = null
+                val r = result
+                when {
+                    r == null -> setStatus("Stopped at ${now()}")
+                    r.isSuccess -> show(r.getOrThrow(), what)
+                    else -> {
+                        tree.setChanges(emptyList(), "Error: ${r.exceptionOrNull()?.message}")
+                        setStatus("Load failed at ${now()}")
+                    }
+                }
+            }
+        })
+    }
+
+    /** Stops the load in progress, keeping what it found. */
+    fun stop() {
+        running?.cancel()
+    }
+
+    val isLoading: Boolean get() = running != null
+
+    /** Reports scan progress in the status line while a load runs. */
+    protected fun progressStatus(what: String, indicator: ProgressIndicator, p: dev.p4deck.p4.ScanProgress) {
+        val text = "Reading $what… ${p.scanned} read, ${p.matched} matching" +
+            (if (p.reachedTime > 0) ", back to ${day(p.reachedTime)}" else "")
+        indicator.text = text
+        ApplicationManager.getApplication().invokeLater({ if (running === indicator) setStatus("$text  (Stop to keep these)") }, project.disposed)
+    }
+
+    private fun show(r: QueryResult, what: String) {
+        // Changes of this workspace: take the open files from the live snapshot, so their icons
+        // show whether they have files.
+        val live = P4Service.getInstance(project).pending
+        val local = live.changes.mapTo(HashSet()) { it.number }
+        tree.setChanges(arrange(r.changes.map {
+            ChangeNode(it, if (it.status == "pending" && it.number in local)
+                ChangeDetails(it, ChangeKind.PENDING_LOCAL, live.files[it.number].orEmpty()) else null)
+        }))
+        setStatus("${r.changes.size} $what${scopeText()}${limitText(r)}${filterText()} · ${now()}")
     }
 
     abstract fun refresh()
@@ -145,6 +208,13 @@ abstract class ChangesPanel(protected val project: Project, private val key: Str
             filterBar.isVisible = state
             if (state) filterBar.focusFirst() else if (!filter.isEmpty) applyFilter(ChangeFilter())
         }
+    }
+
+    /** Stops a running load; only shown while one runs. */
+    private inner class StopAction : DumbAwareAction("Stop Loading", "Stop reading changes and keep what was found so far", AllIcons.Actions.Suspend) {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        override fun update(e: AnActionEvent) { e.presentation.isEnabledAndVisible = isLoading }
+        override fun actionPerformed(e: AnActionEvent) = stop()
     }
 
     /** A toolbar drop-down that picks one of [values]. */
@@ -212,7 +282,7 @@ class PendingPanel(project: Project) : ChangesPanel(project, "pending") {
             show(P4Service.getInstance(project).pending)
             ApplicationManager.getApplication().executeOnPooledThread { P4Service.getInstance(project).refreshPending(force = true) }
         } else {
-            load("pending changelists") { P4Service.getInstance(project).queryPending(scope, filter, limit()) }
+            load("pending changelists") { _ -> P4Service.getInstance(project).queryPending(scope, filter, limit()) }
         }
     }
 
@@ -229,11 +299,14 @@ class SubmittedPanel(project: Project) : ChangesPanel(project, "submitted") {
     private val props get() = PropertiesComponent.getInstance(project)
     private var scope: SubmittedScope =
         runCatching { SubmittedScope.valueOf(props.getValue("p4deck.scope.submitted", "WORKSPACE")) }.getOrDefault(SubmittedScope.WORKSPACE)
+    private var range: TimeRange =
+        runCatching { TimeRange.valueOf(props.getValue("p4deck.range.submitted", "ANY")) }.getOrDefault(TimeRange.ANY)
     @Volatile private var loaded = false
 
     init {
         init(listOf(
             ScopeAction(SubmittedScope.entries, { scope }) { scope = it; props.setValue("p4deck.scope.submitted", it.name) },
+            ScopeAction(TimeRange.entries, { range }) { range = it; props.setValue("p4deck.range.submitted", it.name) },
             WorkspaceComboAction(project),
         ))
         setStatus("Not loaded yet")
@@ -243,9 +316,17 @@ class SubmittedPanel(project: Project) : ChangesPanel(project, "submitted") {
         if (!loaded) refresh()
     }
 
+    override fun scopeText(): String = if (range == TimeRange.ANY) "" else " · ${range.label.lowercase()}"
+
     override fun refresh() {
         loaded = true
-        load("submitted changes") { P4Service.getInstance(project).querySubmitted(scope, filter, limit()) }
+        val what = "submitted changes"
+        val since = range.since()
+        load(what) { indicator ->
+            P4Service.getInstance(project).querySubmitted(scope, filter, limit(), since, { indicator.isCanceled }) {
+                progressStatus(what, indicator, it)
+            }
+        }
     }
 
     override fun onWorkspaceChanged() {

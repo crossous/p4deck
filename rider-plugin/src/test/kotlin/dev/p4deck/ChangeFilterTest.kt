@@ -3,6 +3,8 @@ package dev.p4deck
 import dev.p4deck.p4.ChangeFile
 import dev.p4deck.p4.Changelist
 import dev.p4deck.p4.P4Ops
+import dev.p4deck.p4.TimeRange
+import dev.p4deck.query.Pushdown
 import dev.p4deck.query.ChangeFilter
 import dev.p4deck.query.Condition
 import dev.p4deck.query.Field
@@ -57,6 +59,24 @@ class ChangeFilterTest {
         assertEquals("//depot/main/...@2026/01/02,@now", push.pathArgument(null))
         assertNull(ChangeFilter(conditions, matchAll = false).pushdown().user)
         assertEquals("//depot/main/a.cpp", ChangeFilter.toPathSpec("//depot/main/a.cpp"))
+    }
+
+    @Test
+    fun `time range and paging narrow the revision range`() {
+        val push = ChangeFilter(listOf(Condition(Field.DATE, Op.AFTER, "2026-01-02"), Condition(Field.DATE, Op.BEFORE, "2026-03-01"))).pushdown()
+        assertEquals("//...@2026/01/02,@2026/03/01:23:59:59", push.pathArgument(null))
+        // Without a start, a single revision: servers reject 1970/01/01 as a lower bound.
+        val before = ChangeFilter(listOf(Condition(Field.DATE, Op.BEFORE, "2026-03-01"))).pushdown()
+        assertEquals("//...@2026/03/01:23:59:59", before.pathArgument(null))
+        // Paging uses change numbers only; the start date is checked on the results.
+        assertEquals("//ws/...@4199", push.pagedPath("//ws/...", 4199))
+        assertEquals("//ws/...", push.pagedPath("//ws/...", null))
+        assertEquals("//...@4199", Pushdown().pagedPath(null, 4199))
+        assertNull(Pushdown().pagedPath(null, null))
+        assertEquals(java.text.SimpleDateFormat("yyyy/MM/dd").parse("2026/01/02").time, push.startMillis)
+        val now = 1_800_000_000_000L
+        assertEquals(now - 7L * 24 * 3600 * 1000, TimeRange.WEEK.since(now))
+        assertNull(TimeRange.ANY.since())
     }
 
     @Test

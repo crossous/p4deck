@@ -56,8 +56,37 @@ enum class SubmittedScope(val label: String) {
     override fun toString() = label
 }
 
-/** Result of a changelist query; [files] holds file lists that were loaded for filtering. */
-data class QueryResult(val changes: List<Changelist>, val files: Map<String, List<ChangeFile>>, val limited: Boolean)
+/**
+ * Result of a changelist query; [files] holds file lists that were loaded for filtering. [limited]
+ * means more matches may exist; [scanned] changes were read, back to [reachedTime] (seconds), and
+ * [cancelled] means the user stopped the scan early.
+ */
+data class QueryResult(
+    val changes: List<Changelist>,
+    val files: Map<String, List<ChangeFile>>,
+    val limited: Boolean,
+    val scanned: Int = changes.size,
+    val cancelled: Boolean = false,
+    val reachedTime: Long = 0,
+)
+
+/** Progress of a submitted-changes scan, reported after each page. */
+data class ScanProgress(val scanned: Int, val matched: Int, val reachedTime: Long)
+
+/** How far back the Submitted tab looks. */
+enum class TimeRange(val label: String, val days: Int?) {
+    ANY("Any time", null),
+    DAY("Last 24 hours", 1),
+    WEEK("Last 7 days", 7),
+    MONTH("Last 30 days", 30),
+    QUARTER("Last 3 months", 91),
+    YEAR("Last year", 365);
+
+    /** The start in epoch milliseconds, or null for no limit. */
+    fun since(nowMillis: Long = System.currentTimeMillis()): Long? = days?.let { nowMillis - it * 24L * 3600 * 1000 }
+
+    override fun toString() = label
+}
 
 /**
  * Project-level access to Perforce. All queries go to the server (`changes`, `opened`, `describe`),
@@ -184,16 +213,64 @@ class P4Service(private val project: Project) : Disposable {
         return finish(changes, filter, max)
     }
 
-    fun querySubmitted(scope: SubmittedScope, filter: ChangeFilter, max: Int): QueryResult {
+    /**
+     * The newest [max] submitted changes that match [filter], from [since] (epoch ms) on if given.
+     *
+     * Conditions the server can't evaluate (description, "contains", OR filters, …) are applied
+     * here, so one page of the newest changes may hold few matches: older pages are then read
+     * until there are [max] matches, the start date is passed or history runs out. That can take
+     * long on a big server, so [progress] reports each page and [isCancelled] stops the scan,
+     * returning what was found. Pages are addressed by change number, not date, which keeps each
+     * `p4 changes` call fast.
+     */
+    fun querySubmitted(
+        scope: SubmittedScope,
+        filter: ChangeFilter,
+        max: Int,
+        since: Long? = null,
+        isCancelled: () -> Boolean = { false },
+        progress: (ScanProgress) -> Unit = {},
+    ): QueryResult {
         val me = info()
         val push = filter.pushdown()
-        val args = mutableListOf("changes", "-s", "submitted", "-l", "-m", max.toString())
-        push.user?.let { args += listOf("-u", it) }
-        push.client?.let { args += listOf("-c", it) }
         val defaultPath = if (scope == SubmittedScope.WORKSPACE) "//${me.client}/..." else null
-        push.pathArgument(defaultPath)?.let { args += it }
-        val changes = client.run(*args.toTypedArray()).map(Changelist::fromRecord)
-        return finish(changes, filter, max)
+        val matched = mutableListOf<Changelist>()
+        val files = mutableMapOf<String, List<ChangeFile>>()
+        var below: Long? = null
+        var scanned = 0
+        var reached = 0L
+        var more = false
+        var cancelled = false
+        val start = listOfNotNull(since, push.startMillis).maxOrNull()
+        while (true) {
+            if (isCancelled()) { cancelled = true; break }
+            // The first page is what the list shows without a client-side filter; later pages
+            // only feed the filter, so they are larger unless each needs its file lists.
+            val page = if (below == null || filter.needsFiles) max else maxOf(max, SCAN_PAGE)
+            val args = mutableListOf("changes", "-s", "submitted", "-l", "-m", page.toString())
+            push.user?.let { args += listOf("-u", it) }
+            push.client?.let { args += listOf("-c", it) }
+            push.pagedPath(defaultPath, below)?.let { args += it }
+            val all = client.run(*args.toTypedArray()).map(Changelist::fromRecord)
+            // Newest first, so the first change older than the start ends the scan.
+            val changes = if (start == null) all else all.takeWhile { it.time * 1000 >= start }
+            val pastStart = changes.size < all.size
+            val pageFiles = if (filter.needsFiles) filesOf(changes, isCancelled) else emptyMap()
+            // A page cut short has incomplete file lists, which would let path conditions pass.
+            if (isCancelled()) { cancelled = true; break }
+            scanned += changes.size
+            val hits = changes.filter { filter.matches(it, pageFiles[it.number]) }
+            matched += hits
+            hits.forEach { c -> pageFiles[c.number]?.let { files[c.number] = it } }
+            changes.lastOrNull()?.let { reached = it.time }
+            progress(ScanProgress(scanned, matched.size, reached))
+            val last = all.lastOrNull()?.number?.toLongOrNull()
+            if (pastStart || all.size < page || last == null || last <= 1) break
+            if (matched.size >= max) { more = true; break }
+            below = last - 1
+        }
+        if (matched.size > max) more = true
+        return QueryResult(matched.take(max), files, more, scanned, cancelled, reached)
     }
 
     private fun finish(changes: List<Changelist>, filter: ChangeFilter, max: Int): QueryResult {
@@ -203,10 +280,11 @@ class P4Service(private val project: Project) : Disposable {
     }
 
     /** File lists of many changes with batched `p4 describe -s` calls (shelved files for shelves). */
-    fun filesOf(changes: List<Changelist>): Map<String, List<ChangeFile>> {
+    fun filesOf(changes: List<Changelist>, isCancelled: () -> Boolean = { false }): Map<String, List<ChangeFile>> {
         val result = mutableMapOf<String, List<ChangeFile>>()
         val numbers = changes.map { it.number }.filter { it.toLongOrNull() != null }
         for (chunk in numbers.chunked(50)) {
+            if (isCancelled()) return result
             client.run("describe", "-s", *chunk.toTypedArray()).forEach { r ->
                 result[r.str("change")] = DescribeParser.files(r)
             }
@@ -309,6 +387,8 @@ class P4Service(private val project: Project) : Disposable {
 
     companion object {
         private const val CLIENT_KEY = "p4deck.client"
+        /** Changes read per page when scanning older history for a client-side filter. */
+        private const val SCAN_PAGE = 1000
 
         fun getInstance(project: Project): P4Service = project.service()
     }

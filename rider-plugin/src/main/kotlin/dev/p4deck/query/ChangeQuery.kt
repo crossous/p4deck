@@ -46,12 +46,40 @@ data class Condition(val field: Field = Field.DESCRIPTION, val op: Op = Op.CONTA
 }
 
 /** Server-side arguments for `p4 changes` derived from a filter. */
-data class Pushdown(val user: String? = null, val client: String? = null, val path: String? = null, val dateRange: String? = null) {
-    /** Path argument combining the path and the date range, or null when neither is set. */
+data class Pushdown(
+    val user: String? = null,
+    val client: String? = null,
+    val path: String? = null,
+    /** First day, `yyyy/MM/dd`. */
+    val after: String? = null,
+    /** Last day, `yyyy/MM/dd`. */
+    val before: String? = null,
+) {
+    /** Path argument combining the path and the date range, or null when there is neither. */
     fun pathArgument(defaultPath: String?): String? {
-        val base = path ?: defaultPath ?: if (dateRange != null) "//..." else return null
-        return if (dateRange != null) "$base$dateRange" else base
+        val end = before?.let { "$it:23:59:59" }
+        val base = path ?: defaultPath ?: if (after != null || end != null) "//..." else return null
+        return when {
+            after != null -> "$base@$after,@${end ?: "now"}"
+            // A single revision lists changes up to it; servers reject a lower bound of 1970/01/01.
+            end != null -> "$base@$end"
+            else -> base
+        }
     }
+
+    /**
+     * Path argument for reading submitted history page by page: changes up to [belowChange], with
+     * no dates, since date revisions make `p4 changes` slow on large servers. Date bounds are
+     * applied by the caller ([startMillis]) and by [ChangeFilter.matches].
+     */
+    fun pagedPath(defaultPath: String?, belowChange: Long?): String? {
+        val base = path ?: defaultPath ?: if (belowChange != null) "//..." else return null
+        return if (belowChange != null) "$base@$belowChange" else base
+    }
+
+    /** Start of the first day, in local time, or null. */
+    val startMillis: Long?
+        get() = after?.let { runCatching { SimpleDateFormat("yyyy/MM/dd", Locale.ROOT).parse(it).time }.getOrNull() }
 }
 
 /**
@@ -74,11 +102,7 @@ data class ChangeFilter(val conditions: List<Condition> = emptyList(), val match
         val path = c.firstOrNull { it.field == Field.PATH && it.op == Op.UNDER }?.value?.let(::toPathSpec)
         val after = c.filter { it.field == Field.DATE && it.op == Op.AFTER }.mapNotNull { p4Date(it.value) }.maxOrNull()
         val before = c.filter { it.field == Field.DATE && it.op == Op.BEFORE }.mapNotNull { p4Date(it.value) }.minOrNull()
-        val range = when {
-            after != null || before != null -> "@${after ?: "1970/01/01"},@${before?.let { "$it:23:59:59" } ?: "now"}"
-            else -> null
-        }
-        return Pushdown(user, client, path, range)
+        return Pushdown(user, client, path, after, before)
     }
 
     fun matches(change: Changelist, files: List<ChangeFile>?): Boolean {
