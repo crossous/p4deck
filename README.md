@@ -24,6 +24,10 @@ the way P4V does, and puts changelists and their diffs one click away.
 - Scopes like P4V: this workspace, all my workspaces, everyone; a drop-down switches workspace.
 - Filters on description, author, workspace, path or branch, change number, date and shelved state,
   combined with AND or OR.
+- Submitted shows the newest matches, not just matches among the newest changes: when a filter
+  can't be run on the server (a description, "contains", OR), older history is read page by page
+  until enough match. A time range (any time, last 24 hours … last year) bounds the search;
+  progress shows in the status line and **Stop** keeps what was found so far.
 - Icons follow P4V: your changes are red with open files and blue without, other workspaces are
   black, submitted ones grey; a folder badge marks shelved files.
 - The usual context menu: new changelist, edit description, move files, shelve / unshelve / delete

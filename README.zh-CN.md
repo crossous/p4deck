@@ -22,6 +22,9 @@ changelist 和它的 diff 一键可达。
   命令行里 `p4 edit` 的文件马上就能看到。
 - 和 P4V 一样的范围：当前 workspace、我的所有 workspace、所有人；下拉框切换 workspace。
 - 按描述、作者、workspace、路径或分支、CL 号、日期、是否 shelve 过滤，条件可用 AND / OR 组合。
+- Submitted 显示的是最新的匹配结果，而不只是在最近若干条里筛：服务器无法执行的条件（描述、"包含"、OR 组合）
+  会逐页往前读历史，直到凑够数量。时间范围（不限、24 小时内……一年内）可以限定搜索；状态栏显示进度，
+  点 **Stop** 会停下并保留已找到的结果。
 - 图标与 P4V 一致：自己的 CL 有文件为红色、空的为蓝色，其他 workspace 为黑色，已提交为灰色；
   有 shelve 时带文件夹角标。
 - 熟悉的右键菜单：新建 CL、编辑描述、移动文件、shelve / unshelve / 删除 shelf、revert unchanged、revert、
