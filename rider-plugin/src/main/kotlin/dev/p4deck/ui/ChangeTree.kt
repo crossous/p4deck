@@ -119,6 +119,19 @@ class ChangeTree(private val project: Project) {
         selected?.let(::restoreSelection)
     }
 
+    /** Adds [nodes] after the current ones, leaving scroll position, expansion and selection alone. */
+    fun appendChanges(nodes: List<ChangeNode>) {
+        val known = changeNodes().mapTo(HashSet()) { it.change.number }
+        val added = nodes.filter { it.change.number !in known }
+        if (added.isEmpty()) return
+        val start = root.childCount
+        for (node in added) {
+            fillChildren(node)
+            root.add(node)
+        }
+        model.nodesWereInserted(root, IntArray(added.size) { start + it })
+    }
+
     fun changeNodes(): List<ChangeNode> = root.children().toList().filterIsInstance<ChangeNode>()
 
     fun select(number: String, expand: Boolean = true): Boolean {
