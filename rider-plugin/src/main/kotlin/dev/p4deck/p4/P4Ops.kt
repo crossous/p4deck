@@ -28,6 +28,15 @@ class P4Ops(private val clientProvider: () -> P4Client) {
         client.run("shelve", "-f", "-c", number)
     }
 
+    /**
+     * Re-shelves the open files of a change that is in a Swarm review, as P4V's Update Review does
+     * (`p4 shelve -f`, sent with P4V's program name). Swarm builds the new review version from
+     * this shelve through its server trigger; some servers only act on shelves that come from P4V.
+     */
+    fun shelveForReview(number: String) {
+        client.run("shelve", "-f", "-c", number, program = SWARM_SHELVE_PROGRAM)
+    }
+
     /** Shelves only the given files into the change's shelf. */
     fun shelveFiles(number: String, depotPaths: List<String>) {
         client.run("shelve", "-f", "-c", number, *depotPaths.toTypedArray())
@@ -67,6 +76,9 @@ class P4Ops(private val clientProvider: () -> P4Client) {
     }
 
     companion object {
+        /** The program name P4V uses; review updates shelve under it. */
+        const val SWARM_SHELVE_PROGRAM = "P4V"
+
         /** Spec field headers start at column 0 and end with a colon, e.g. `Files:`. */
         private val fieldHeader = Regex("""^[A-Za-z]+:""")
 

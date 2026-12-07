@@ -27,7 +27,14 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** A Swarm review as far as P4Deck needs it. */
-data class SwarmReview(val id: Long, val state: String, val stateLabel: String, val versions: Int = 0) {
+data class SwarmReview(
+    val id: Long,
+    val state: String,
+    val stateLabel: String,
+    val versions: Int = 0,
+    /** The changes Swarm associates with the review, when asked for. */
+    val changes: List<String> = emptyList(),
+) {
     val isOpen: Boolean get() = state == "needsReview" || state == "needsRevision" || state == "approved"
 }
 
@@ -126,10 +133,16 @@ class SwarmService(private val project: Project) : Disposable {
         return review(id).also { reviews[change] = Cached(it, System.currentTimeMillis()) }
     }
 
-    fun review(id: Long): SwarmReview = parse(get("/api/v9/reviews/$id?fields=id,state,stateLabel,versions").getAsJsonObject("review"))
+    fun review(id: Long): SwarmReview = parse(get("/api/v9/reviews/$id?fields=id,state,stateLabel,versions,changes").getAsJsonObject("review"))
 
-    /** Asks Swarm to add the shelved files of [change] to review [id] as a new version. Blocking. */
-    fun updateReview(id: Long, change: String): SwarmReview {
+    /**
+     * Adds [change] to review [id] (`POST /api/v9/reviews/{id}/changes`). Blocking.
+     *
+     * Only needed for a change the review does not contain yet: for one it does, Swarm refuses
+     * with "The review already contains change N" and instead picks up re-shelves of it through
+     * its server trigger (see [dev.p4deck.p4.P4Ops.shelveForReview]).
+     */
+    fun addChange(id: Long, change: String): SwarmReview {
         post("/api/v9/reviews/$id/changes", mapOf("change" to change))
         invalidate(change)
         return review(id)
@@ -152,6 +165,7 @@ class SwarmService(private val project: Project) : Disposable {
         stateLabel = o.str("stateLabel").ifEmpty { o.str("state") },
         // An array of versions in Swarm's API; tolerate a plain count too.
         versions = o.get("versions")?.let { v -> if (v.isJsonArray) v.asJsonArray.size() else runCatching { v.asInt }.getOrDefault(0) } ?: 0,
+        changes = o.get("changes")?.takeIf { it.isJsonArray }?.asJsonArray?.mapNotNull { runCatching { it.asString }.getOrNull() }.orEmpty(),
     )
 
     private fun get(path: String): JsonObject = send(request(path).GET().build())
@@ -176,7 +190,11 @@ class SwarmService(private val project: Project) : Disposable {
         val text = response.body().orEmpty()
         val json = runCatching { JsonParser.parseString(text).asJsonObject }.getOrNull()
         if (response.statusCode() !in 200..299) {
-            val message = json?.let { it.str("error").ifEmpty { it.str("message") } }.orEmpty()
+            // v9 puts the text in "error"; v11 in messages[].text, with "error" holding the code.
+            val v11Text = json?.get("messages")?.takeIf { it.isJsonArray }?.asJsonArray
+                ?.mapNotNull { m -> m.takeIf { it.isJsonObject }?.asJsonObject?.str("text")?.takeIf { it.isNotEmpty() } }
+                ?.joinToString("; ").orEmpty()
+            val message = v11Text.ifEmpty { json?.let { runCatching { it.str("error") }.getOrDefault("").ifEmpty { it.str("message") } }.orEmpty() }
                 .ifEmpty { if (response.statusCode() == 401) "not authorized; run p4 login" else "HTTP ${response.statusCode()}" }
             throw P4Exception("Swarm: $message")
         }
@@ -226,6 +244,9 @@ class SwarmService(private val project: Project) : Disposable {
         val TOPIC = Topic.create("P4Deck Swarm reviews", Listener::class.java)
 
         fun getInstance(project: Project): SwarmService = project.service()
+
+        /** Swarm's answer when asked to add a change the review already contains. */
+        fun isAlreadyContains(e: Exception): Boolean = e.message?.contains("already contains", ignoreCase = true) == true
 
         /** The review id from a `#review-N` tag in a changelist description. */
         fun reviewIdIn(description: String): Long? = REVIEW_TAG.find(description)?.groupValues?.get(1)?.toLongOrNull()

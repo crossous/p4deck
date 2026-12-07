@@ -45,6 +45,8 @@ changelist 和它的 diff 一键可达。
 - 服务器设置了 `P4.Swarm.URL`（P4V 也读这个）时，正在 review 的 CL 带角标：待 review、需修改、已通过、已关闭。
 - 浏览器中打开 review、**Update Review**（重新 shelve 并追加一个版本，和 P4V 一样）、Request Review。
   请求使用当前登录的 Perforce 用户和 ticket，无需其他配置。
+- 和 P4V 一样，Update Review 只做重新 shelve，由 Swarm 的服务器 trigger 生成新版本。shelve 时使用
+  P4V 的程序名（`-zprog=P4V`），因为有些服务器只处理来自 P4V 的 shelve。
 
 <img src="docs/images/swarm-menu.png" alt="正在 review 的 CL 上的 Swarm 子菜单" width="480">
 

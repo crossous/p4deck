@@ -50,6 +50,9 @@ the way P4V does, and puts changelists and their diffs one click away.
   needs review, needs revision, approved or closed.
 - Open Review in Browser, **Update Review** (re-shelve and add a version, like P4V) and Request
   Review. Requests use the logged-in Perforce user and ticket; there is nothing else to configure.
+- Like P4V, Update Review only re-shelves: Swarm's server trigger turns the shelve into a new
+  version. The shelve is sent with P4V's program name (`-zprog=P4V`), because some servers only
+  act on shelves that come from P4V.
 
 <img src="docs/images/swarm-menu.png" alt="Swarm submenu on a changelist in review" width="480">
 

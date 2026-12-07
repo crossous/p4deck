@@ -1,6 +1,7 @@
 package dev.p4deck.swarm
 
 import com.google.gson.JsonObject
+import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import dev.p4deck.p4.ChangeKind
 import dev.p4deck.p4.P4Exception
@@ -12,6 +13,8 @@ import dev.p4deck.p4.P4Service
  * REST interface. All of them block; run them off the UI thread.
  */
 object SwarmOps {
+    private val LOG = logger<SwarmOps>()
+
     data class Result(
         val change: String,
         val review: SwarmReview?,
@@ -46,26 +49,43 @@ object SwarmOps {
                 ?: "Change $change has no Swarm review")
     }
 
-    /** Re-shelves the open files of [change] and adds them to its review as a new version, like P4V's Update Review. */
+    /**
+     * Re-shelves the open files of [change] and makes them the next version of its review, as
+     * P4V's Update Review does. For a change the review already contains, that is the shelve
+     * alone: Swarm's server trigger turns it into a new version, with no REST call (Swarm refuses
+     * to add a change twice). A change new to the review is added through the REST API. Waits
+     * briefly for the version so the result can say whether it is there yet.
+     */
     fun update(project: Project, change: String): Result {
         val swarm = SwarmService.getInstance(project)
         val description = localChange(project, change)
         val before = swarm.reviewOf(change, description)
             ?: throw P4Exception("Change $change has no Swarm review yet; request one first")
+        LOG.info("Swarm update: change $change, review ${before.id}, ${before.versions} versions")
         val shelved = shelve(project, change)
-        swarm.updateReview(before.id, change)
-        // Swarm adds the version in a background task; wait a little for it to show.
+        if (change !in before.changes) {
+            try {
+                swarm.addChange(before.id, change)
+            } catch (e: P4Exception) {
+                if (!SwarmService.isAlreadyContains(e)) throw e
+            }
+        }
         var after = swarm.review(before.id)
-        repeat(10) {
-            if (after.versions > before.versions) return@repeat
-            Thread.sleep(2000)
+        for (i in 1..VERSION_POLLS) {
+            if (after.versions > before.versions) break
+            Thread.sleep(1000)
             after = swarm.review(before.id)
         }
+        swarm.invalidate(change)
         val added = after.versions > before.versions
+        LOG.info("Swarm update: shelved $shelved files; review ${after.id} has ${after.versions} versions")
         return Result(change, after, swarm.reviewUrl(after.id), shelved, added,
             if (added) "Review ${after.id} updated to version ${after.versions}"
-            else "Review ${after.id} update requested; Swarm has not shown the new version yet")
+            else "Change $change re-shelved, but review ${after.id} shows no new version yet " +
+                "(Swarm may still be processing it, or the shelf matches the latest version)")
     }
+
+    private const val VERSION_POLLS = 15
 
     /** Shelves the open files of [change] and starts a Swarm review of them, like P4V's Request Review. */
     fun request(project: Project, change: String, description: String? = null): Result {
@@ -90,7 +110,7 @@ object SwarmOps {
         val service = P4Service.getInstance(project)
         val opened = service.client.run("opened", "-c", change).size
         if (opened > 0) {
-            P4Ops(service).shelve(change)
+            P4Ops(service).shelveForReview(change)
         } else if (!service.describe(change, useCache = false).change.shelved) {
             throw P4Exception("Change $change has no open or shelved files")
         }
