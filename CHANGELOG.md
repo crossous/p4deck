@@ -2,7 +2,7 @@
 
 The section of the version being built becomes the plugin's change notes.
 
-## 0.3.1
+## 0.3.2
 
 - Submitted: scrolling near the end of the list loads the next page; a Load More button does the
   same, and Stop keeps the place to continue from.
