@@ -1,0 +1,21 @@
+{
+  "name": "p4review",
+  "version": "0.1.0",
+  "description": "Collect Perforce changelist diffs, validate structured reviews written by agents, and render them as HTML, Markdown or a P4Deck review panel.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "bin": {
+    "p4review": "bin/p4review.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "schema"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}

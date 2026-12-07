@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "p4deck.diff/v1",
+  "title": "P4Deck changelist diff",
+  "description": "Written by `p4review collect`. Hunk ids depend on the file and the hunk text only.",
+  "type": "object",
+  "required": ["schema", "change", "kind", "files"],
+  "properties": {
+    "schema": { "const": "p4deck.diff/v1" },
+    "change": { "type": "string" },
+    "kind": { "enum": ["pending", "shelved", "submitted"], "description": "pending: opened in this workspace, the new side is the workspace file." },
+    "user": { "type": "string" },
+    "client": { "type": "string" },
+    "description": { "type": "string" },
+    "collectedAt": { "type": "string", "format": "date-time" },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["depotPath", "action", "hunks"],
+        "properties": {
+          "depotPath": { "type": "string" },
+          "action": { "type": "string" },
+          "type": { "type": "string" },
+          "baseRev": { "type": "integer", "description": "Revision of the old side; 0 for added files." },
+          "binary": { "type": "boolean" },
+          "note": { "type": "string" },
+          "hunks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "oldStart", "oldLines", "newStart", "newLines", "lines"],
+              "properties": {
+                "id": { "type": "string", "pattern": "^h-[0-9a-f]{10}(-[0-9]+)?$" },
+                "oldStart": { "type": "integer" },
+                "oldLines": { "type": "integer" },
+                "newStart": { "type": "integer" },
+                "newLines": { "type": "integer" },
+                "lines": { "type": "array", "items": { "type": "string" }, "description": "Unified diff lines starting with ' ', '-' or '+'." },
+                "truncated": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

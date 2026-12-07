@@ -30,11 +30,14 @@ import dev.p4deck.query.ChangeFilter
 import dev.p4deck.query.Condition
 import dev.p4deck.query.Field
 import dev.p4deck.query.Op
+import dev.p4deck.review.ReviewPanel
+import dev.p4deck.review.ReviewStore
 import dev.p4deck.swarm.SwarmOps
 import dev.p4deck.swarm.SwarmService
 import dev.p4deck.util.notifyError
 import dev.p4deck.util.notifyInfo
 import java.awt.datatransfer.StringSelection
+import java.nio.file.Files
 import javax.swing.Icon
 
 /** The changelist context menu, modelled on P4V's. */
@@ -57,6 +60,9 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
         add(action("Changelist Details…", AllIcons.Actions.Properties, { change != null }) { showDetails() })
         add(action("Add to Lookup", AllIcons.Actions.Find, { change != null }) {
             P4DeckUi.getInstance(project).showInLookup(change!!)
+        })
+        add(action("Show Review Walkthrough", AllIcons.Actions.ListFiles, { tree.selectedFiles().isEmpty() && reviewFile() != null }) {
+            ReviewPanel.loadReview(project, reviewFile()!!)
         })
         add(action("Show File History", AllIcons.Vcs.History, { tree.selectedFiles().size == 1 }) { showFileHistory() })
         addSeparator()
@@ -155,6 +161,9 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
     }
 
     private fun number() = change!!.change.number
+
+    /** The review p4review wrote for the selected changelist, when there is one. */
+    private fun reviewFile() = change?.change?.takeIf { !it.isDefault }?.let { ReviewStore.defaultReviewFile(it.number) }?.takeIf { Files.isRegularFile(it) }
 
     private fun newChange() = dev.p4deck.actions.NewChangelistAction.create(project)
 

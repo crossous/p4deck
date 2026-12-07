@@ -13,19 +13,23 @@ import com.intellij.ui.content.ContentManagerEvent
 import com.intellij.ui.content.ContentManagerListener
 import dev.p4deck.p4.ChangeDetails
 import dev.p4deck.query.ChangeFilter
+import dev.p4deck.review.ReviewDocument
+import dev.p4deck.review.ReviewPanel
+import dev.p4deck.review.ReviewStore
 
 const val TOOL_WINDOW_ID = "P4Deck"
 
 /**
- * Tabs: Pending (polled, P4V's Pending), Submitted (P4V's Submitted) and Lookup (changelists
- * looked up by number or double-clicked in the other tabs).
+ * Tabs: Pending (polled, P4V's Pending), Submitted (P4V's Submitted), Lookup (changelists
+ * looked up by number or double-clicked in the other tabs) and Review (a review written with the
+ * p4review tool).
  */
 class P4DeckToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
         val ui = P4DeckUi.getInstance(project)
         val factory = ContentFactory.getInstance()
         val manager = toolWindow.contentManager
-        // The header hides tabs that don't fit; drop the "P4Deck" title so all three tabs fit
+        // The header hides tabs that don't fit; drop the "P4Deck" title so all tabs fit
         // in a narrow side window (ToolWindowContentUi.HIDE_ID_LABEL).
         toolWindow.component.putClientProperty("HideIdLabel", "true")
 
@@ -50,6 +54,13 @@ class P4DeckToolWindowFactory : ToolWindowFactory, DumbAware {
             it.setDisposer(lookup)
             manager.addContent(it)
         }
+        val review = ReviewPanel(project)
+        ui.review = review
+        ui.reviewContent = factory.createContent(review, "Review", false).also {
+            it.isCloseable = false
+            it.setDisposer(review)
+            manager.addContent(it)
+        }
         manager.addContentManagerListener(object : ContentManagerListener {
             override fun selectionChanged(event: ContentManagerEvent) {
                 (event.content.component as? SubmittedPanel)?.loadOnce()
@@ -67,6 +78,8 @@ class P4DeckUi(private val project: Project) {
     var submittedContent: Content? = null
     var lookup: LookupPanel? = null
     var lookupContent: Content? = null
+    var review: ReviewPanel? = null
+    var reviewContent: Content? = null
 
     private fun withToolWindow(body: (ToolWindow) -> Unit) {
         val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(TOOL_WINDOW_ID) ?: return
@@ -89,6 +102,12 @@ class P4DeckUi(private val project: Project) {
     fun focusLookup() = withToolWindow { toolWindow ->
         lookupContent?.let { toolWindow.contentManager.setSelectedContent(it, true) }
         lookup?.focusInput()
+    }
+
+    /** Shows a review in the Review tab. */
+    fun showReview(document: ReviewDocument) {
+        ReviewStore.getInstance(project).show(document)
+        withToolWindow { toolWindow -> reviewContent?.let { toolWindow.contentManager.setSelectedContent(it, true) } }
     }
 
     /** Switches to the Submitted tab with the given filter applied. */

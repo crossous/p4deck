@@ -49,21 +49,63 @@ the way P4V does, and puts changelists and their diffs one click away.
 
 <img src="docs/images/swarm-menu.png" alt="Swarm submenu on a changelist in review" width="480">
 
+**Reviews with an AI agent** – see [Reviewing changelists](#reviewing-changelists) below.
+- A **Review** tab shows a review written by an agent: findings by severity, a walkthrough in
+  chapters, and the mechanical changes to skip. Double-click an entry to open the changelist diff
+  at that line; tick entries off as you read them.
+
 **Endpoints for tools and agents**, on the IDE's built-in web server (port 63342 by default):
 
 | Request | Does |
 | --- | --- |
 | `GET /api/p4deck/open?path=<depot or local path>&line=<n>` | Opens a file at a line |
-| `GET /api/p4deck/diff?cl=<n>&path=<file>&line=<n>` | Opens a changelist diff at a file |
+| `GET /api/p4deck/diff?cl=<n>&path=<file>&line=<n>&side=old\|new` | Opens a changelist diff at a file and line |
 | `GET /api/p4deck/change?cl=<n>` | Shows a changelist in the tool window |
 | `GET /api/p4deck/swarm?cl=<n>` | Returns the changelist's Swarm review as JSON |
 | `POST /api/p4deck/swarm?cl=<n>&action=update` | Re-shelves and updates its review |
 | `POST /api/p4deck/swarm?cl=<n>&action=request` | Shelves and requests a review |
+| `POST /api/p4deck/review` | Shows a review (`{review, diff}`, as sent by `p4review open`) in the Review tab |
 
 Requests from web pages go through the IDE's origin check. Paths are resolved through Perforce, so
 only files mapped in the current workspace can be opened.
 
 P4Deck runs alongside the bundled Perforce plugin; keep that one for check-out on edit.
+
+## Reviewing changelists
+
+[`review/`](review) holds `p4review`, a small command-line tool (Node 22+, no dependencies), and
+[`skills/p4-review`](skills/p4-review/SKILL.md) an agent skill that uses it. Ask your agent to
+"review CL 1234" and it:
+
+1. collects the changelist's diff from Perforce (`p4review collect 1234`), with an id per hunk;
+2. writes a review: the intent, chapters that walk through the change in reading order, findings
+   with severity and evidence, and the mechanical hunks to skip;
+3. validates it (`p4review validate`): every reference must point at a changed line, and every
+   hunk must be covered, so nothing is skipped silently;
+4. shows it in the Review tab (`p4review open`), as one self-contained HTML page
+   (`p4review render --html`) or as Markdown for a chat or review comment (`p4review render --md`).
+
+Reviews can carry **figures** tied to the code. Structure and flow are 2D: Mermaid diagrams (also
+in Markdown) and SVG. A graphics feature or algorithm can come with a live **demo**: built-in
+meshes drawn with GLSL materials (several passes, depth test, blending, culling) and sliders for
+its parameters, so a reader can see an X-ray pass, a dither fade or a culling radius at work and
+tweak it. There are also 3D diagrams (nodes, layers, animated data flow) and sandboxed interactive
+HTML. Everything is drawn by a small WebGL runtime inside the page, with no dependencies or
+network. The Review tab lists one node per changelist (also reachable with **Show Review
+Walkthrough** in the changelist menu); entries are ticked off one by one. In Rider, entries and chapters with figures carry a small mark and show them below their
+text, and **Open in editor** shows them large in an editor tab; figures that belong to no entry
+sit under one Figures node. Nothing changes when a review
+has no figures.
+
+Files go to `~/.p4deck/reviews/<change>/`, never into the workspace.
+
+```shell
+npm install -g ./review          # or run node review/bin/p4review.mjs
+cp -r skills/p4-review ~/.claude/skills/   # or wherever your agent reads skills
+```
+
+The skill is deliberately project-neutral. Keep rules for your own code base in a private skill
+that builds on it. Formats: [`review/schema`](review/schema).
 
 ## Install
 
@@ -80,6 +122,8 @@ Requirements: a local Rider installation (2026.3 or later; its bundled JBR works
 cd rider-plugin
 ./gradlew buildPlugin -PriderPath=<path to Rider installation>
 ```
+
+`p4review` is tested with `cd review && npm test`.
 
 The zip is written to `rider-plugin/build/distributions/`. `./gradlew runIde -PriderPath=...`
 starts a sandboxed Rider with the plugin; `-PrunIdeProject=<folder>` opens a project in it.

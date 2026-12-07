@@ -45,20 +45,54 @@ changelist 和它的 diff 一键可达。
 
 <img src="docs/images/swarm-menu.png" alt="正在 review 的 CL 上的 Swarm 子菜单" width="480">
 
+**AI 辅助 review**（见下文 [Review 变更](#review-变更)）
+- **Review** 页签显示 agent 写好的 review：按严重度排列的问题、分章节的导读，以及可以略过的机械改动。
+  双击条目即打开 CL diff 并定位到对应行；读过的条目可以勾掉。
+
 **给工具和 agent 的接口**，在 IDE 内置 web 服务上（默认端口 63342）：
 
 | 请求 | 作用 |
 | --- | --- |
 | `GET /api/p4deck/open?path=<depot 或本地路径>&line=<行号>` | 打开文件并定位到行 |
-| `GET /api/p4deck/diff?cl=<编号>&path=<文件>&line=<行号>` | 打开 CL diff 并定位到文件 |
+| `GET /api/p4deck/diff?cl=<编号>&path=<文件>&line=<行号>&side=old\|new` | 打开 CL diff 并定位到文件和行 |
 | `GET /api/p4deck/change?cl=<编号>` | 在工具窗口中显示 CL |
 | `GET /api/p4deck/swarm?cl=<编号>` | 以 JSON 返回 CL 的 Swarm review |
 | `POST /api/p4deck/swarm?cl=<编号>&action=update` | 重新 shelve 并更新 review |
 | `POST /api/p4deck/swarm?cl=<编号>&action=request` | shelve 并发起 review |
+| `POST /api/p4deck/review` | 在 Review 页签显示一份 review（`{review, diff}`，由 `p4review open` 发送） |
 
 来自网页的请求会经过 IDE 的来源校验。路径通过 Perforce 解析，只能打开当前 workspace 映射内的文件。
 
 P4Deck 与自带的 Perforce 插件并存；编辑时自动 checkout 仍交给自带插件。
+
+## Review 变更
+
+[`review/`](review) 目录是命令行工具 `p4review`（Node 22+，无依赖），[`skills/p4-review`](skills/p4-review/SKILL.md)
+是使用它的 agent skill。对 agent 说“review 一下 CL 1234”，它会：
+
+1. 从 Perforce 取出该 CL 的 diff（`p4review collect 1234`），每个 hunk 有一个 id；
+2. 写一份 review：改动意图、按阅读顺序组织的章节导读、带严重度和证据等级的问题清单，以及可以略过的机械改动；
+3. 校验（`p4review validate`）：每条引用都必须指向改动过的行，每个 hunk 都必须有归属，不会悄悄漏掉；
+4. 在 Review 页签中显示（`p4review open`），或生成单文件 HTML（`p4review render --html`），
+   或生成可以贴到聊天、review 评论里的 Markdown（`p4review render --md`）。
+
+Review 里可以附带与代码挂钩的**示意图**。结构和流程用 2D 表达：Mermaid（Markdown 里也能显示）和 SVG。
+图形特性或算法可以附一个实时运行的**演示（demo）**：内置几何体，配上 GLSL 材质（多 pass、深度测试、混合、
+剔除）和参数滑杆，读者能直接看到 X-ray pass、dither 渐隐或剔除半径的实际效果，并动手调参数。另外还支持
+3D 结构图（节点、分层、带流动动画的数据流）和沙箱内运行的交互式 HTML。这些都由页面内置的小型 WebGL 运行时
+绘制，不依赖任何库，也不联网。Review 页签按 CL 列出 review，每个 CL 一个节点（也可以在 CL 右键菜单里用
+**Show Review Walkthrough** 打开），每个条目单独勾选已读。在 Rider 里，带示意图的条目和章节会有一个小标记，示意图显示在正文下方，点 **Open in editor** 可以在编辑器标签页里放大查看；
+不属于任何条目的示意图统一放在一个 Figures 节点下。review 没有示意图时，界面和原来完全一样。
+
+文件写在 `~/.p4deck/reviews/<编号>/`，不会写进 workspace。
+
+```shell
+npm install -g ./review          # 或直接 node review/bin/p4review.mjs
+cp -r skills/p4-review ~/.claude/skills/   # 或你的 agent 读取 skill 的目录
+```
+
+这个 skill 刻意不包含任何项目相关的规则。针对自己代码库的规则，请写在私有的 skill 里并在其中引用它。
+数据格式见 [`review/schema`](review/schema)。
 
 ## 安装
 
@@ -75,6 +109,8 @@ P4Deck 与自带的 Perforce 插件并存；编辑时自动 checkout 仍交给�
 cd rider-plugin
 ./gradlew buildPlugin -PriderPath=<Rider 安装目录>
 ```
+
+`p4review` 的测试：`cd review && npm test`。
 
 插件 zip 输出到 `rider-plugin/build/distributions/`。`./gradlew runIde -PriderPath=...` 启动加载了插件的沙盒 Rider，
 `-PrunIdeProject=<目录>` 在其中打开工程。`riderPath` 也可以写在 `~/.gradle/gradle.properties` 里。

@@ -1,0 +1,21 @@
+name: p4review
+
+on:
+  push:
+    paths: ["review/**", ".github/workflows/review-cli.yml"]
+  pull_request:
+    paths: ["review/**", ".github/workflows/review-cli.yml"]
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+        working-directory: review

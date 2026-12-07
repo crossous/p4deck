@@ -15,6 +15,8 @@
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+    <!-- Review figures use an embedded browser when JCEF is there, else open in the system browser. -->
+    <depends optional="true" config-file="p4deck-jcef.xml">com.intellij.modules.jcef</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <toolWindow id="P4Deck" anchor="left" secondary="false" icon="/icons/toolWindow.svg"
@@ -22,6 +24,7 @@
         <notificationGroup id="P4Deck" displayType="BALLOON"/>
         <httpRequestHandler implementation="dev.p4deck.rest.P4DeckRestService"/>
         <diff.DiffExtension implementation="dev.p4deck.diff.P4DeckDiffExtension"/>
+        <fileEditorProvider implementation="dev.p4deck.review.FigureEditorProvider"/>
         <actionPromoter implementation="dev.p4deck.diff.DiffNavigationPromoter"/>
     </extensions>
 

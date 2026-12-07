@@ -1,0 +1,706 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "p4deck.review/v1",
+  "title": "P4Deck review",
+  "description": "A structured review of one Perforce changelist, written by a person or an agent. Code is never copied into the review: anchors point at hunks of the diff.json written by `p4review collect`.",
+  "type": "object",
+  "required": [
+    "schema",
+    "change",
+    "title",
+    "summary",
+    "risk",
+    "chapters"
+  ],
+  "properties": {
+    "schema": {
+      "const": "p4deck.review/v1"
+    },
+    "change": {
+      "type": "string",
+      "description": "Changelist number, as in diff.json."
+    },
+    "diff": {
+      "type": "string",
+      "description": "Path of diff.json, relative to this file. Defaults to diff.json."
+    },
+    "title": {
+      "type": "string",
+      "description": "One line: what the change does."
+    },
+    "summary": {
+      "type": "string",
+      "description": "Markdown. The intent of the change and how to read it."
+    },
+    "risk": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "chapters": {
+      "type": "array",
+      "description": "Reading order: intent first, then key changes grouped by symbol or topic.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "items"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string",
+            "description": "Markdown. Why this group of changes exists."
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/item"
+            }
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "description": "Problems and questions, each pinned to code.",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "mechanical": {
+      "type": "object",
+      "description": "Hunks that need no explanation (renames, formatting, generated code).",
+      "properties": {
+        "note": {
+          "type": "string"
+        },
+        "hunks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^h-[0-9a-f]{10}(-[0-9]+)?$"
+          }
+        }
+      }
+    },
+    "figures": {
+      "type": "array",
+      "description": "Diagrams. Each output uses the best view it can show: HTML prefers scene, then html, svg, mermaid; Markdown uses mermaid. Anchors of figures, nodes and edges are checked but do not count as coverage.",
+      "items": {
+        "$ref": "#/$defs/figure"
+      }
+    }
+  },
+  "$defs": {
+    "evidence": {
+      "enum": [
+        "verified",
+        "from-code",
+        "inference"
+      ],
+      "description": "verified: built, run or tested; from-code: read in the code; inference: an educated guess."
+    },
+    "anchor": {
+      "type": "object",
+      "description": "A hunk by id, or a line range of a file on the old (base) or new side.",
+      "properties": {
+        "hunk": {
+          "type": "string",
+          "pattern": "^h-[0-9a-f]{10}(-[0-9]+)?$"
+        },
+        "file": {
+          "type": "string",
+          "description": "Depot path."
+        },
+        "side": {
+          "enum": [
+            "old",
+            "new"
+          ],
+          "default": "new"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "hunk"
+          ]
+        },
+        {
+          "required": [
+            "file"
+          ]
+        }
+      ]
+    },
+    "item": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "importance",
+        "evidence",
+        "anchors"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string",
+          "description": "Markdown."
+        },
+        "importance": {
+          "enum": [
+            "critical",
+            "important",
+            "supporting",
+            "context"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "anchors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/anchor"
+          }
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "severity",
+        "evidence",
+        "anchors"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string",
+          "description": "Markdown: what is wrong, the impact, a suggestion."
+        },
+        "severity": {
+          "enum": [
+            "blocker",
+            "major",
+            "minor",
+            "nit",
+            "question"
+          ]
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "anchors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/anchor"
+          }
+        }
+      }
+    },
+    "figure": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "evidence"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "demo"
+          ]
+        },
+        {
+          "required": [
+            "scene"
+          ]
+        },
+        {
+          "required": [
+            "html"
+          ]
+        },
+        {
+          "required": [
+            "svg"
+          ]
+        },
+        {
+          "required": [
+            "mermaid"
+          ]
+        }
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "description": "Id of the chapter, item or finding the figure belongs to; the overview when omitted."
+        },
+        "caption": {
+          "type": "string",
+          "description": "Markdown."
+        },
+        "evidence": {
+          "$ref": "#/$defs/evidence"
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 160,
+          "maximum": 1600,
+          "description": "Pixels, for demo, scene and html views. Default 460."
+        },
+        "anchors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/anchor"
+          }
+        },
+        "mermaid": {
+          "type": "string",
+          "description": "Mermaid source."
+        },
+        "svg": {
+          "type": "string",
+          "description": "A self-contained <svg>: no scripts, event handlers, foreignObject or external links."
+        },
+        "html": {
+          "type": "string",
+          "description": "A complete HTML document, shown in a sandboxed frame (scripts allowed, no access to the page)."
+        },
+        "scene": {
+          "$ref": "#/$defs/scene"
+        },
+        "demo": {
+          "$ref": "#/$defs/demo"
+        }
+      }
+    },
+    "scene": {
+      "type": "object",
+      "description": "A 3D diagram drawn by the built-in WebGL viewer. Y is up; units are arbitrary (a node is about 2 x 0.6 x 1).",
+      "required": [
+        "nodes"
+      ],
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "position"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "position": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "size": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "shape": {
+                "enum": [
+                  "box",
+                  "sphere",
+                  "cylinder",
+                  "plane"
+                ],
+                "default": "box"
+              },
+              "color": {
+                "type": "string",
+                "description": "#rrggbb or a palette name: blue, green, amber, purple, red, cyan, pink, slate, gray."
+              },
+              "note": {
+                "type": "string",
+                "description": "Markdown, shown when the node is clicked."
+              },
+              "anchors": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/anchor"
+                }
+              },
+              "opacity": {
+                "type": "number",
+                "minimum": 0.05,
+                "maximum": 1,
+                "description": "Below 1 the node is translucent, for ranges and volumes. Planes default to 0.55."
+              }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "from",
+              "to"
+            ],
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "style": {
+                "enum": [
+                  "solid",
+                  "dashed"
+                ]
+              },
+              "color": {
+                "type": "string",
+                "description": "#rrggbb or a palette name: blue, green, amber, purple, red, cyan, pink, slate, gray."
+              },
+              "note": {
+                "type": "string"
+              },
+              "anchors": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/anchor"
+                }
+              }
+            }
+          }
+        },
+        "layers": {
+          "type": "array",
+          "description": "Translucent horizontal planes, e.g. game thread / render thread / GPU.",
+          "items": {
+            "type": "object",
+            "required": [
+              "label",
+              "y"
+            ],
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "y": {
+                "type": "number"
+              },
+              "color": {
+                "type": "string",
+                "description": "#rrggbb or a palette name: blue, green, amber, purple, red, cyan, pink, slate, gray."
+              }
+            }
+          }
+        },
+        "camera": {
+          "type": "object",
+          "required": [
+            "position"
+          ],
+          "properties": {
+            "position": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "target": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            }
+          }
+        }
+      }
+    },
+    "demo": {
+      "type": "object",
+      "description": "A live rendering of a graphics feature. Objects are drawn pass by pass: pass 0 of every object (in order), then pass 1, and so on. Shaders are GLSL ES 1.0 bodies; the runtime prepends declarations of uModel, uView, uProj, uCameraPos, uLightDir, uColor, uTime, uResolution, the params, the varyings vWorldPos, vNormal, vUV and (fragment) the helpers lit(vec3), fresnel(float), bayer2/4/8(vec2), hash12(vec2).",
+      "required": [
+        "objects",
+        "materials"
+      ],
+      "properties": {
+        "objects": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "mesh",
+              "passes"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "mesh": {
+                "enum": [
+                  "cube",
+                  "sphere",
+                  "plane",
+                  "quad",
+                  "cylinder",
+                  "capsule",
+                  "torus"
+                ],
+                "description": "Unit size: cube, sphere, cylinder and capsule fit in [-0.5, 0.5]; plane lies on y = 0; quad faces +z."
+              },
+              "position": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "rotation": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Degrees around x, y, z."
+              },
+              "scale": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    },
+                    "minItems": 3,
+                    "maxItems": 3
+                  }
+                ]
+              },
+              "color": {
+                "type": "string",
+                "description": "uColor in the shaders. #rrggbb or blue, green, amber, purple, red, cyan, pink, slate, gray."
+              },
+              "label": {
+                "type": "string"
+              },
+              "passes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                },
+                "description": "Material names, drawn in order."
+              }
+            }
+          }
+        },
+        "materials": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "fragment"
+            ],
+            "properties": {
+              "fragment": {
+                "type": "string",
+                "description": "GLSL ES 1.0 with void main(); write gl_FragColor."
+              },
+              "vertex": {
+                "type": "string",
+                "description": "Optional; the default transforms aPosition, aNormal and aUV into the varyings."
+              },
+              "depthTest": {
+                "enum": [
+                  "less",
+                  "lequal",
+                  "greater",
+                  "gequal",
+                  "equal",
+                  "always"
+                ],
+                "default": "lequal"
+              },
+              "depthWrite": {
+                "type": "boolean",
+                "default": true
+              },
+              "blend": {
+                "enum": [
+                  "none",
+                  "alpha",
+                  "additive"
+                ],
+                "default": "none"
+              },
+              "cull": {
+                "enum": [
+                  "back",
+                  "front",
+                  "none"
+                ],
+                "default": "back"
+              }
+            }
+          }
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "value"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^u[A-Za-z0-9_]+$",
+                "description": "Uniform name: float for float and bool (0 or 1), vec3 for color."
+              },
+              "label": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "float",
+                  "bool",
+                  "color"
+                ],
+                "default": "float"
+              },
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              },
+              "step": {
+                "type": "number"
+              },
+              "value": {
+                "description": "number, boolean or colour, by type."
+              },
+              "animate": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "description": "Float only: sweep min to max and back with this period in seconds until the reader moves the slider."
+              }
+            }
+          }
+        },
+        "camera": {
+          "type": "object",
+          "required": [
+            "position"
+          ],
+          "properties": {
+            "position": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "target": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "fov": {
+              "type": "number",
+              "minimum": 10,
+              "maximum": 120
+            }
+          }
+        },
+        "light": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 3,
+          "maxItems": 3,
+          "description": "Direction towards the light."
+        },
+        "background": {
+          "type": "string",
+          "description": "#rrggbb or blue, green, amber, purple, red, cyan, pink, slate, gray."
+        }
+      }
+    }
+  }
+}
