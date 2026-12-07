@@ -55,10 +55,12 @@ intellijPlatform {
         )
     }
     // Secrets come from the environment (CI secrets or the local shell), never from files in the repo.
+    // Values piped in from Windows PowerShell start with a byte order mark, which the signer
+    // cannot parse (NullPointerException), so it is dropped.
     signing {
-        certificateChain = providers.environmentVariable("P4DECK_CERTIFICATE_CHAIN")
-        privateKey = providers.environmentVariable("P4DECK_PRIVATE_KEY")
-        password = providers.environmentVariable("P4DECK_PRIVATE_KEY_PASSWORD")
+        certificateChain = providers.environmentVariable("P4DECK_CERTIFICATE_CHAIN").map { it.removePrefix("﻿") }
+        privateKey = providers.environmentVariable("P4DECK_PRIVATE_KEY").map { it.removePrefix("﻿") }
+        password = providers.environmentVariable("P4DECK_PRIVATE_KEY_PASSWORD").map { it.removePrefix("﻿") }
     }
     publishing {
         token = providers.environmentVariable("P4DECK_PUBLISH_TOKEN")
