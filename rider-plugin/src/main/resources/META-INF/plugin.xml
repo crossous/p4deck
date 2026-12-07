@@ -3,15 +3,29 @@
     <name>P4Deck</name>
     <vendor>P4Deck contributors</vendor>
     <description><![CDATA[
-    A P4V-style Perforce workbench inside the IDE.
+    <p>A P4V-style Perforce workbench inside the IDE. P4Deck asks the Perforce server directly, the way P4V
+    does, so files opened outside the IDE (by a script, P4V or an AI agent) show up at once, and any
+    changelist and its diff are one click away.</p>
     <ul>
-      <li>Pending, shelved and submitted changelists queried from the server and refreshed every few seconds.</li>
-      <li>P4V-style icons, scopes, filters and changelist menu; Go to Changelist by number.</li>
-      <li>Whole-changelist diffs in an editor tab; the right side is the real workspace file, with Back / Forward across jumps.</li>
-      <li>Compare a file with its have, head or any earlier revision.</li>
-      <li>Swarm review badges, Update Review and Request Review.</li>
-      <li>Local HTTP endpoints so tools and agents can open files, changelists and diffs, and update reviews.</li>
+      <li><b>Changelists</b>: Pending and Submitted tabs queried from the server, with P4V's scopes, icons,
+      filters (description, author, workspace, path, date, shelved) and changelist menu: shelve, unshelve,
+      revert unchanged, move files, submit and more. Go to Changelist by number.</li>
+      <li><b>Submitted search</b>: a time range, paged history search for filters the server can't run,
+      progress and Stop.</li>
+      <li><b>Diffs</b>: a whole changelist in one diff tab, with the real workspace file on the right, so
+      navigation and highlighting work; Back / Forward across jumps; pinned scopes and Changed Symbols.
+      Compare a file with its have, head or any revision.</li>
+      <li><b>Helix Swarm</b>: review badges, Request Review and Update Review, using your Perforce login.</li>
+      <li><b>AI-assisted review</b>: a Review tab for walkthroughs written by an agent with the open-source
+      <code>p4review</code> CLI and skill, linked to the exact diff lines.</li>
+      <li><b>Local HTTP endpoints</b> so tools and agents can open files, changelists and diffs, and update
+      reviews.</li>
     </ul>
+    <p><b>Requirements</b>: the <code>p4</code> command-line client on <code>PATH</code>, and a workspace set
+    up through P4CONFIG, P4ENVIRO or <code>p4 set</code>.</p>
+    <p><b>Note</b>: like P4V, Update Review re-shelves the changelist and lets Swarm's server trigger build the
+    new version; that shelve is sent with P4V's program name (<code>-zprog=P4V</code>), because some
+    servers only act on shelves that come from P4V.</p>
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>

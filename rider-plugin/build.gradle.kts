@@ -1,3 +1,5 @@
+import org.jetbrains.intellij.platform.gradle.IntelliJPlatformType
+
 plugins {
     id("org.jetbrains.kotlin.jvm") version "2.4.21"
     id("org.jetbrains.intellij.platform") version "2.20.1"
@@ -13,12 +15,15 @@ repositories {
     }
 }
 
-val riderPath = providers.gradleProperty("riderPath")
-    .orElse(providers.environmentVariable("P4DECK_RIDER_PATH"))
+// Builds against a local IDE when riderPath (or P4DECK_RIDER_PATH) is set, else downloads
+// IntelliJ IDEA platformVersion. P4Deck uses platform APIs only, so either works.
+val riderPath: String? = providers.gradleProperty("riderPath")
+    .orElse(providers.environmentVariable("P4DECK_RIDER_PATH")).orNull?.takeIf { it.isNotBlank() }
+val platformVersion = providers.gradleProperty("platformVersion")
 
 dependencies {
     intellijPlatform {
-        local(riderPath)
+        if (riderPath != null) local(riderPath) else intellijIdea(platformVersion)
         // Built-in web server, for links from review documents (RestService).
         bundledModule("intellij.platform.builtInServer.impl")
         // Embedded browser for review figures; optional at run time (see plugin.xml).
@@ -43,7 +48,45 @@ intellijPlatform {
             sinceBuild = "263"
             untilBuild = provider { null }
         }
+        // Computed while configuring (a lambda calling a script function breaks the configuration cache).
+        changeNotes = changeNotesHtml(
+            providers.fileContents(rootProject.layout.projectDirectory.file("../CHANGELOG.md")).asText.get(),
+            project.version.toString(),
+        )
     }
+    // Secrets come from the environment (CI secrets or the local shell), never from files in the repo.
+    signing {
+        certificateChain = providers.environmentVariable("P4DECK_CERTIFICATE_CHAIN")
+        privateKey = providers.environmentVariable("P4DECK_PRIVATE_KEY")
+        password = providers.environmentVariable("P4DECK_PRIVATE_KEY_PASSWORD")
+    }
+    publishing {
+        token = providers.environmentVariable("P4DECK_PUBLISH_TOKEN")
+    }
+    // ./gradlew verifyPlugin checks binary compatibility with these IDEs (downloaded on first use).
+    pluginVerification {
+        ides {
+            val verifyVersion = providers.gradleProperty("verifyVersion").orElse(platformVersion).get()
+            for (type in listOf(IntelliJPlatformType.IntellijIdea, IntelliJPlatformType.Rider)) {
+                create(type, verifyVersion)
+            }
+        }
+    }
+}
+
+/** The CHANGELOG.md section of [version] as HTML: `- ` bullets (with indented continuation lines) and `code`. */
+fun changeNotesHtml(changelog: String, version: String): String {
+    val section = changelog.substringAfter("\n## $version\n", "").substringBefore("\n## ")
+    val items = mutableListOf<String>()
+    for (line in section.lines()) {
+        when {
+            line.startsWith("- ") -> items += line.removePrefix("- ").trim()
+            line.isNotBlank() && items.isNotEmpty() -> items[items.lastIndex] += " " + line.trim()
+        }
+    }
+    fun html(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace(Regex("`([^`]+)`"), "<code>$1</code>")
+    return if (items.isEmpty()) "" else items.joinToString("", "<ul>", "</ul>") { "<li>${html(it)}</li>" }
 }
 
 // ./gradlew runIde -PrunIdeProject=<folder or solution> opens it in the sandbox IDE.

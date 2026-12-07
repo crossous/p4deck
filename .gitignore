@@ -34,3 +34,8 @@ Thumbs.db
 
 # Leak-check word lists are private
 leakwords.txt
+
+# Signing keys and certificates stay out of the repository.
+*.pem
+*.crt
+*.key
