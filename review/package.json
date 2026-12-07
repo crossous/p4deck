@@ -1,6 +1,6 @@
 {
   "name": "p4review",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Collect Perforce changelist diffs, validate structured reviews written by agents, and render them as HTML, Markdown or a P4Deck review panel.",
   "license": "Apache-2.0",
   "type": "module",
