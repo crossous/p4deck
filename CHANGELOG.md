@@ -2,6 +2,13 @@
 
 The section of the version being built becomes the plugin's change notes.
 
+## 0.3.1
+
+- Submitted: scrolling near the end of the list loads the next page; a Load More button does the
+  same, and Stop keeps the place to continue from.
+- Builds for all JetBrains IDEs (P4Deck uses platform APIs only), with a plugin icon and a fuller
+  description.
+
 ## 0.3.0
 
 - Swarm Update Review re-shelves the changelist like P4V, and Swarm's server trigger builds the new
