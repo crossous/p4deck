@@ -42,13 +42,58 @@ class P4Ops(private val clientProvider: () -> P4Client) {
         client.run("shelve", "-f", "-c", number, *depotPaths.toTypedArray())
     }
 
-    fun deleteShelf(number: String) {
-        client.run("shelve", "-d", "-c", number)
+    /** Deletes the whole shelf of a change, or only [depotPaths] from it. */
+    fun deleteShelf(number: String, depotPaths: List<String>? = null) {
+        client.run("shelve", "-d", "-c", number, *depotPaths.orEmpty().toTypedArray())
     }
 
-    /** Unshelves into [target] (a pending change of this workspace, or `default`). */
-    fun unshelve(number: String, target: String) {
-        client.run("unshelve", "-s", number, "-c", target)
+    /** Unshelves into [target] (a pending change of this workspace, or `default`); all files or only [depotPaths]. */
+    fun unshelve(number: String, target: String, depotPaths: List<String>? = null) {
+        client.run("unshelve", "-s", number, "-c", target, *depotPaths.orEmpty().toTypedArray())
+    }
+
+    /** Syncs files to their head revision (`p4 sync`); open files that changed then need resolving. */
+    fun sync(depotPaths: List<String>) {
+        client.run("sync", stdinLines = depotPaths)
+    }
+
+    /**
+     * Finishes the resolves a sync left that need no decision, as P4V does: a safe auto-resolve
+     * (`-as`, takes the side that changed when only one did), then `-ay` for text files whose
+     * workspace content already equals the new revision (the same change submitted elsewhere).
+     * Returns how many of [depotPaths] still need resolving.
+     */
+    fun resolveTrivial(depotPaths: List<String>): Int {
+        if (depotPaths.isEmpty()) return 0
+        client.run("resolve", "-as", stdinLines = depotPaths)
+        val open = client.run("fstat", "-Ol", "-T", "depotFile,clientFile,digest,headType,unresolved", stdinLines = depotPaths)
+            .filter { it.has("unresolved") }
+        val same = open.filter { r -> r.str("headType").contains("text") && sameContent(r.str("clientFile"), r.str("digest")) }
+            .map { it.str("depotFile") }
+        if (same.isNotEmpty()) client.run("resolve", "-ay", stdinLines = same)
+        return open.size - same.size
+    }
+
+    /** Whether a workspace text file (line endings ignored) has the MD5 [digest] of a depot revision. */
+    private fun sameContent(localPath: String, digest: String): Boolean {
+        if (digest.isEmpty()) return false
+        val file = java.io.File(localPath)
+        if (!file.isFile) return false
+        val bytes = file.readBytes().filter { it != CR }.toByteArray()
+        val md5 = java.security.MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02X".format(it) }
+        return md5.equals(digest, ignoreCase = true)
+    }
+
+    /** Resolves files with one of `-am` (auto), `-at` (accept theirs) or `-ay` (accept yours). */
+    /**
+     * Resolves files with [mode] and returns those that still need resolving: `p4 resolve -am`
+     * skips files with conflicting changes without reporting an error.
+     */
+    fun resolve(depotPaths: List<String>, mode: String): List<String> {
+        require(mode in RESOLVE_MODES) { "Unknown resolve mode $mode" }
+        client.run("resolve", mode, stdinLines = depotPaths)
+        return client.run("fstat", "-T", "depotFile,unresolved", stdinLines = depotPaths)
+            .filter { it.has("unresolved") }.map { it.str("depotFile") }
     }
 
     fun revertUnchanged(number: String) {
@@ -76,6 +121,9 @@ class P4Ops(private val clientProvider: () -> P4Client) {
     }
 
     companion object {
+        val RESOLVE_MODES = setOf("-am", "-at", "-ay")
+        private const val CR: Byte = 13
+
         /** The program name P4V uses; review updates shelve under it. */
         const val SWARM_SHELVE_PROGRAM = "P4V"
 

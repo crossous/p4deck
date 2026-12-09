@@ -19,14 +19,17 @@ enum class Op(val label: String) {
     AFTER("on or after"),
     BEFORE("on or before"),
     YES("yes"),
-    NO("no");
+    NO("no"),
+    /** Internal: a comma-separated list of user names an Author "contains" resolved to. */
+    ONE_OF("is one of"),
+    NOT_ONE_OF("is none of");
 
     override fun toString() = label
 }
 
 enum class Field(val label: String, val ops: List<Op>, val hint: String) {
     DESCRIPTION("Description", listOf(Op.CONTAINS, Op.NOT_CONTAINS, Op.EQUALS, Op.NOT_EQUALS, Op.STARTS_WITH, Op.REGEX), "text"),
-    USER("Author", listOf(Op.EQUALS, Op.NOT_EQUALS, Op.CONTAINS, Op.NOT_CONTAINS), "user name"),
+    USER("Author", listOf(Op.EQUALS, Op.NOT_EQUALS, Op.CONTAINS, Op.NOT_CONTAINS), "user or full name"),
     WORKSPACE("Workspace", listOf(Op.EQUALS, Op.NOT_EQUALS, Op.CONTAINS, Op.NOT_CONTAINS), "workspace name"),
     PATH("Path / Branch", listOf(Op.UNDER, Op.NOT_UNDER, Op.CONTAINS, Op.NOT_CONTAINS), "//depot/branch or file name"),
     NUMBER("Change", listOf(Op.EQUALS, Op.NOT_EQUALS, Op.GREATER_OR_EQUAL, Op.LESS_OR_EQUAL), "change number"),
@@ -48,6 +51,8 @@ data class Condition(val field: Field = Field.DESCRIPTION, val op: Op = Op.CONTA
 /** Server-side arguments for `p4 changes` derived from a filter. */
 data class Pushdown(
     val user: String? = null,
+    /** Several authors, each queried with `-u` and merged; empty when no user can match. */
+    val users: List<String>? = null,
     val client: String? = null,
     val path: String? = null,
     /** First day, `yyyy/MM/dd`. */
@@ -97,12 +102,19 @@ data class ChangeFilter(val conditions: List<Condition> = emptyList(), val match
     fun pushdown(): Pushdown {
         if (!matchAll) return Pushdown()
         val c = active
-        val user = c.firstOrNull { it.field == Field.USER && it.op == Op.EQUALS }?.value?.trim()
+        var user = c.firstOrNull { it.field == Field.USER && it.op == Op.EQUALS }?.value?.trim()
+        var users: List<String>? = null
+        if (user == null) {
+            c.firstOrNull { it.field == Field.USER && it.op == Op.ONE_OF }?.let { one ->
+                val names = names(one.value)
+                if (names.size == 1) user = names[0] else if (names.size <= MAX_AUTHOR_QUERIES) users = names
+            }
+        }
         val client = c.firstOrNull { it.field == Field.WORKSPACE && it.op == Op.EQUALS }?.value?.trim()
         val path = c.firstOrNull { it.field == Field.PATH && it.op == Op.UNDER }?.value?.let(::toPathSpec)
         val after = c.filter { it.field == Field.DATE && it.op == Op.AFTER }.mapNotNull { p4Date(it.value) }.maxOrNull()
         val before = c.filter { it.field == Field.DATE && it.op == Op.BEFORE }.mapNotNull { p4Date(it.value) }.minOrNull()
-        return Pushdown(user, client, path, after, before)
+        return Pushdown(user, users, client, path, after, before)
     }
 
     fun matches(change: Changelist, files: List<ChangeFile>?): Boolean {
@@ -111,7 +123,28 @@ data class ChangeFilter(val conditions: List<Condition> = emptyList(), val match
         return if (matchAll) c.all { matches(it, change, files) } else c.any { matches(it, change, files) }
     }
 
+    /**
+     * Resolves Author "contains" / "does not contain" against the server's users: a user matches
+     * when the text is part of the user name or the full name, so part of a person's name works.
+     * The result says "is one of" / "is none of" those users, which the server can query.
+     */
+    fun resolveAuthors(users: List<Pair<String, String>>): ChangeFilter {
+        if (conditions.none { it.field == Field.USER && (it.op == Op.CONTAINS || it.op == Op.NOT_CONTAINS) && it.isComplete }) return this
+        return copy(conditions = conditions.map { c ->
+            if (c.field != Field.USER || !c.isComplete || (c.op != Op.CONTAINS && c.op != Op.NOT_CONTAINS)) return@map c
+            val v = c.value.trim()
+            val ids = users.filter { (id, full) -> id.contains(v, ignoreCase = true) || full.contains(v, ignoreCase = true) }.map { it.first }
+            // A lone comma keeps the condition complete when nobody matches.
+            Condition(c.field, if (c.op == Op.CONTAINS) Op.ONE_OF else Op.NOT_ONE_OF, ids.joinToString(",").ifEmpty { "," })
+        })
+    }
+
     companion object {
+        /** More authors than this are matched by reading history instead of one query each. */
+        const val MAX_AUTHOR_QUERIES = 20
+
+        fun names(list: String): List<String> = list.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
         fun matches(c: Condition, change: Changelist, files: List<ChangeFile>?): Boolean {
             val v = c.value.trim()
             return when (c.field) {
@@ -146,6 +179,8 @@ data class ChangeFilter(val conditions: List<Condition> = emptyList(), val match
             Op.NOT_EQUALS -> !actual.trim().equals(v, ignoreCase = true)
             Op.STARTS_WITH -> actual.trimStart().startsWith(v, ignoreCase = true)
             Op.REGEX -> runCatching { Regex(v, RegexOption.IGNORE_CASE).containsMatchIn(actual) }.getOrDefault(false)
+            Op.ONE_OF -> names(v).any { actual.trim().equals(it, ignoreCase = true) }
+            Op.NOT_ONE_OF -> names(v).none { actual.trim().equals(it, ignoreCase = true) }
             else -> true
         }
 

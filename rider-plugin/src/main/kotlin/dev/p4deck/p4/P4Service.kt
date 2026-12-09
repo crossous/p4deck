@@ -22,6 +22,8 @@ data class PendingSnapshot(
     val changes: List<Changelist>,
     val files: Map<String, List<ChangeFile>>,
     val error: String? = null,
+    /** Depot path → local path of the opened files. */
+    val localPaths: Map<String, String> = emptyMap(),
 )
 
 fun interface PendingListener {
@@ -131,6 +133,21 @@ class P4Service(private val project: Project) : Disposable {
         return P4Info(r.str("userName"), clientName, r.str("clientRoot")).also { cachedInfo = it }
     }
 
+    @Volatile private var usersCache: Pair<Long, List<Pair<String, String>>>? = null
+
+    /** All users of the server as (user name, full name), cached for a few minutes. */
+    fun users(): List<Pair<String, String>> {
+        usersCache?.let { (time, list) -> if (System.currentTimeMillis() - time < USERS_MILLIS) return list }
+        val list = client.run("users").map { it.str("User") to it.str("FullName") }.filter { it.first.isNotEmpty() }
+        usersCache = System.currentTimeMillis() to list
+        return list
+    }
+
+    /** [filter] with Author "contains" resolved to user names ([ChangeFilter.resolveAuthors]). */
+    private fun resolved(filter: ChangeFilter): ChangeFilter =
+        if (filter.active.any { it.field == dev.p4deck.query.Field.USER && (it.op == dev.p4deck.query.Op.CONTAINS || it.op == dev.p4deck.query.Op.NOT_CONTAINS) })
+            filter.resolveAuthors(users()) else filter
+
     /** Workspaces owned by the current user. */
     fun myWorkspaces(): List<String> =
         client.run("clients", "-u", info().user).map { it.str("client") }.filter { it.isNotEmpty() }.sortedBy { it.lowercase() }
@@ -168,30 +185,53 @@ class P4Service(private val project: Project) : Disposable {
             val me = info()
             val changes = client.run("changes", "-s", "pending", "-l", "-c", me.client)
             val opened = client.run("opened", "-C", me.client)
-            val key = changes.toString() + opened.toString()
+            // Local paths, head revisions and resolve state of the open files.
+            val stats = if (opened.isEmpty()) emptyList() else
+                client.run("fstat", "-T", "depotFile,clientFile,headRev,unresolved", stdinLines = opened.map { it.str("depotFile") })
+            val key = changes.toString() + opened.toString() + stats.toString()
             if (!force && key == lastPendingKey) return
             lastPendingKey = key
-            buildSnapshot(me, changes.map(Changelist::fromRecord), opened)
+            buildSnapshot(me, changes.map(Changelist::fromRecord), opened, stats)
         } catch (e: Exception) {
             log.debug("pending refresh failed", e)
             val message = e.message ?: e.javaClass.simpleName
             if (!force && pending.error == message) return
             lastPendingKey = null
-            PendingSnapshot(pending.changes, pending.files, message)
+            PendingSnapshot(pending.changes, pending.files, message, pending.localPaths)
         }
         pending = snapshot
         project.messageBus.syncPublisher(PendingListener.TOPIC).pendingChanged(snapshot)
     }
 
-    private fun buildSnapshot(me: P4Info, changes: List<Changelist>, opened: List<JsonObject>): PendingSnapshot {
-        val files = opened.groupBy({ it.str("change") }, ::openedFile)
+    private fun buildSnapshot(me: P4Info, changes: List<Changelist>, opened: List<JsonObject>, stats: List<JsonObject>): PendingSnapshot {
+        val statOf = stats.associateBy { it.str("depotFile") }
+        val files = opened.groupBy({ it.str("change") }) { r ->
+            val stat = statOf[r.str("depotFile")]
+            openedFile(r).copy(headRev = stat?.str("headRev")?.toIntOrNull() ?: 0, unresolved = stat?.has("unresolved") == true)
+        }
             .mapValues { (_, list) -> list.sortedBy { it.depotPath.lowercase() } }
         val all = buildList {
             if (files.containsKey("default")) add(defaultChange(me))
             addAll(changes.sortedByDescending { it.number.toLongOrNull() ?: 0 })
         }
-        return PendingSnapshot(all, files)
+        val localPaths = stats.associate { it.str("depotFile") to it.str("clientFile") }.filter { it.key.isNotEmpty() && it.value.isNotEmpty() }
+        whereCache.putAll(localPaths)
+        return PendingSnapshot(all, files, localPaths = localPaths)
     }
+
+    /**
+     * The pending change (number, file) a local file is opened in, from the last polled snapshot;
+     * null when it is not opened or the snapshot does not know it.
+     */
+    fun openedAt(localPath: String): Pair<String, ChangeFile>? {
+        val snapshot = pending
+        val wanted = normalizePath(localPath)
+        val depot = snapshot.localPaths.entries.firstOrNull { normalizePath(it.value) == wanted }?.key ?: return null
+        for ((change, files) in snapshot.files) files.firstOrNull { it.depotPath == depot }?.let { return change to it }
+        return null
+    }
+
+    private fun normalizePath(path: String) = path.replace('\\', '/').trimEnd('/').lowercase()
 
     private fun defaultChange(me: P4Info) = Changelist("default", "", me.user, me.client, "pending", 0, false)
 
@@ -199,19 +239,25 @@ class P4Service(private val project: Project) : Disposable {
         ChangeFile(r.str("depotFile"), r.str("action"), r.str("haveRev").toIntOrNull() ?: 0, r.str("type"))
 
     /** Pending changes outside the polled workspace view. */
-    fun queryPending(scope: PendingScope, filter: ChangeFilter, max: Int): QueryResult {
+    fun queryPending(scope: PendingScope, query: ChangeFilter, max: Int): QueryResult {
         val me = info()
+        val filter = resolved(query)
         val push = filter.pushdown()
-        val args = mutableListOf("changes", "-s", "pending", "-l", "-m", max.toString())
-        when (scope) {
-            PendingScope.WORKSPACE -> args += listOf("-c", me.client)
-            PendingScope.MINE -> args += listOf("-u", me.user)
-            PendingScope.EVERYONE -> {}
+        fun run(user: String?): List<Changelist> {
+            val args = mutableListOf("changes", "-s", "pending", "-l", "-m", max.toString())
+            when (scope) {
+                PendingScope.WORKSPACE -> args += listOf("-c", me.client)
+                PendingScope.MINE -> args += listOf("-u", me.user)
+                PendingScope.EVERYONE -> {}
+            }
+            if (scope != PendingScope.MINE) user?.let { args += listOf("-u", it) }
+            if (scope != PendingScope.WORKSPACE) push.client?.let { args += listOf("-c", it) }
+            push.pathArgument(null)?.let { args += it }
+            return client.run(*args.toTypedArray()).map(Changelist::fromRecord)
         }
-        if (scope != PendingScope.MINE) push.user?.let { args += listOf("-u", it) }
-        if (scope != PendingScope.WORKSPACE) push.client?.let { args += listOf("-c", it) }
-        push.pathArgument(null)?.let { args += it }
-        val changes = client.run(*args.toTypedArray()).map(Changelist::fromRecord)
+        val users = push.users?.takeIf { scope != PendingScope.MINE }
+        val changes = if (users == null) run(push.user) else
+            users.flatMap(::run).distinctBy { it.number }.sortedByDescending { it.number.toLongOrNull() ?: 0 }.take(max)
         return finish(changes, filter, max)
     }
 
@@ -227,7 +273,7 @@ class P4Service(private val project: Project) : Disposable {
      */
     fun querySubmitted(
         scope: SubmittedScope,
-        filter: ChangeFilter,
+        query: ChangeFilter,
         max: Int,
         since: Long? = null,
         isCancelled: () -> Boolean = { false },
@@ -236,7 +282,10 @@ class P4Service(private val project: Project) : Disposable {
         progress: (ScanProgress) -> Unit = {},
     ): QueryResult {
         val me = info()
+        val filter = resolved(query)
         val push = filter.pushdown()
+        // Author "contains" that matched nobody.
+        if (push.users?.isEmpty() == true) return QueryResult(emptyList(), emptyMap(), false)
         val defaultPath = if (scope == SubmittedScope.WORKSPACE) "//${me.client}/..." else null
         val matched = mutableListOf<Changelist>()
         val files = mutableMapOf<String, List<ChangeFile>>()
@@ -253,11 +302,8 @@ class P4Service(private val project: Project) : Disposable {
             // only feed the filter, so they are larger unless each needs its file lists.
             val page = if (first || filter.needsFiles) max else maxOf(max, SCAN_PAGE)
             first = false
-            val args = mutableListOf("changes", "-s", "submitted", "-l", "-m", page.toString())
-            push.user?.let { args += listOf("-u", it) }
-            push.client?.let { args += listOf("-c", it) }
-            push.pagedPath(defaultPath, below)?.let { args += it }
-            val all = client.run(*args.toTypedArray()).map(Changelist::fromRecord)
+            val fetched = fetchSubmitted(push, defaultPath, below, page)
+            val all = fetched.changes
             // Newest first, so the first change older than the start ends the scan.
             val changes = if (start == null) all else all.takeWhile { it.time * 1000 >= start }
             val pastStart = changes.size < all.size
@@ -270,10 +316,10 @@ class P4Service(private val project: Project) : Disposable {
             hits.forEach { c -> pageFiles[c.number]?.let { files[c.number] = it } }
             changes.lastOrNull()?.let { reached = it.time }
             progress(ScanProgress(scanned, matched.size, reached))
-            val last = all.lastOrNull()?.number?.toLongOrNull()
-            if (pastStart || all.size < page || last == null || last <= 1) break
+            val next = fetched.nextBelow
+            if (pastStart || next == null || next < 1) break
             if (matched.size >= max) { more = true; break }
-            below = last - 1
+            below = next
         }
         if (matched.size > max) more = true
         val shown = matched.take(max)
@@ -285,6 +331,34 @@ class P4Service(private val project: Project) : Disposable {
             else -> null
         }
         return QueryResult(shown, files, more, scanned, cancelled, reached, next)
+    }
+
+    private class SubmittedPage(val changes: List<Changelist>, val nextBelow: Long?)
+
+    /**
+     * One page of submitted changes, newest first, numbered at most [below]. With several authors
+     * each is queried with `-u` and the lists are merged: changes older than the last one of a full
+     * list may be missing from it, so the page ends there and the next one starts below it.
+     */
+    private fun fetchSubmitted(push: dev.p4deck.query.Pushdown, defaultPath: String?, below: Long?, page: Int): SubmittedPage {
+        fun run(user: String?): List<Changelist> {
+            val args = mutableListOf("changes", "-s", "submitted", "-l", "-m", page.toString())
+            user?.let { args += listOf("-u", it) }
+            push.client?.let { args += listOf("-c", it) }
+            push.pagedPath(defaultPath, below)?.let { args += it }
+            return client.run(*args.toTypedArray()).map(Changelist::fromRecord)
+        }
+        fun number(c: Changelist) = c.number.toLongOrNull() ?: 0
+        val users = push.users
+        if (users == null) {
+            val all = run(push.user)
+            return SubmittedPage(all, if (all.size < page) null else all.lastOrNull()?.let { number(it) - 1 })
+        }
+        val lists = users.map(::run)
+        val cutoff = lists.filter { it.size >= page }.mapNotNull { it.lastOrNull()?.let(::number) }.maxOrNull()
+        val merged = lists.flatten().distinctBy { it.number }.sortedByDescending(::number)
+            .filter { cutoff == null || number(it) >= cutoff }
+        return SubmittedPage(merged, cutoff?.minus(1))
     }
 
     private fun finish(changes: List<Changelist>, filter: ChangeFilter, max: Int): QueryResult {
@@ -343,7 +417,6 @@ class P4Service(private val project: Project) : Disposable {
         return details
     }
 
-    /** Shelved files of a pending change, whoever owns it. */
     /** Revisions of a file, newest first (`p4 filelog -l`). */
     fun filelog(depotPath: String, max: Int = 200): List<FileRevision> {
         val r = client.run("filelog", "-l", "-m", max.toString(), depotPath).firstOrNull() ?: return emptyList()
@@ -364,6 +437,7 @@ class P4Service(private val project: Project) : Disposable {
         return revisions
     }
 
+    /** Shelved files of a pending change, whoever owns it. */
     fun shelvedFiles(number: String): List<ChangeFile> =
         client.run("describe", "-s", "-S", number).firstOrNull()?.let(DescribeParser::files).orEmpty()
 
@@ -403,6 +477,7 @@ class P4Service(private val project: Project) : Disposable {
         private const val CLIENT_KEY = "p4deck.client"
         /** Changes read per page when scanning older history for a client-side filter. */
         private const val SCAN_PAGE = 1000
+        private const val USERS_MILLIS = 10 * 60_000L
 
         fun getInstance(project: Project): P4Service = project.service()
     }

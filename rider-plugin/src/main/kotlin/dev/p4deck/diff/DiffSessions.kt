@@ -36,7 +36,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.util.Pair
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import dev.p4deck.ui.P4DeckUi
 import com.intellij.util.Alarm
 import dev.p4deck.p4.ChangeDetails
 import dev.p4deck.p4.ChangeFile
@@ -280,6 +282,7 @@ class DiffSessions(private val project: Project) : Disposable {
             request.putUserData(DiffUserDataKeys.SCROLL_TO_LINE, Pair.create(side, line))
             ApplicationManager.getApplication().invokeLater { scrollViewer(viewer, line, side) }
         }
+        ApplicationManager.getApplication().invokeLater({ reveal(info, editors[Side.RIGHT]) }, project.disposed)
         for ((side, editor) in editors) {
             editor.putUserData(P4DeckDiffInfo.KEY, info)
             editor.putUserData(P4DeckDiffInfo.SIDE, side)
@@ -300,6 +303,34 @@ class DiffSessions(private val project: Project) : Disposable {
         }
     }
 
+    /** The workspace file of a diff: the right side's document when it is the local file, else from `p4 where`. */
+    fun localFileOf(info: P4DeckDiffInfo, right: Editor?): VirtualFile? =
+        right?.let { FileDocumentManager.getInstance().getFile(it.document) }?.takeIf { it.isInLocalFileSystem }
+            ?: sessions[info.sessionKey]?.localPaths?.get(info.file.depotPath)
+                ?.let { LocalFileSystem.getInstance().findFileByPath(it.replace('\\', '/')) }
+
+    /** Selects the file a diff shows in the P4Deck tree and the Project view. */
+    private fun reveal(info: P4DeckDiffInfo, right: Editor?) {
+        if (right?.isDisposed == true) return
+        P4DeckUi.getInstance(project).revealDiffFile(info.details, info.file, localFileOf(info, right))
+    }
+
+    /** The file a changelist diff tab shows now and the editors of its sides. */
+    fun shownIn(file: VirtualFile): kotlin.Pair<P4DeckDiffInfo, Map<Side, EditorEx>>? {
+        if (file !is ChainDiffVirtualFile) return null
+        val key = sessions.entries.firstOrNull { it.value.file == file }?.key ?: return null
+        val viewer = shown[key]?.viewer?.get() ?: return null
+        val editors = sideEditors(viewer).filterValues { !it.isDisposed }
+        val info = editors.values.firstNotNullOfOrNull { it.getUserData(P4DeckDiffInfo.KEY) } ?: return null
+        return info to editors
+    }
+
+    /** A changelist diff tab came to the front: reveal the file it shows. */
+    private fun revealTab(file: ChainDiffVirtualFile) {
+        val (info, editors) = shownIn(file) ?: return
+        reveal(info, editors[Side.RIGHT])
+    }
+
     private fun scrollViewer(viewer: FrameDiffTool.DiffViewer, line: Int, side: Side = Side.RIGHT) {
         val editors = sideEditors(viewer)
         val editor = editors[side]?.takeIf { it.document.textLength > 0 } ?: editors[side.other()] ?: editors[side] ?: return
@@ -311,6 +342,7 @@ class DiffSessions(private val project: Project) : Disposable {
     private fun onSelectionChanged(event: FileEditorManagerEvent) {
         // Another tab got selected right after a jump started: the jump happened.
         if (event.newFile != null && event.newFile != event.oldFile) commitJump()
+        (event.newFile as? ChainDiffVirtualFile)?.let(::revealTab)
         val current = intent ?: return
         val file = event.newFile ?: return
         if (System.currentTimeMillis() - current.time > INTENT_MILLIS) return

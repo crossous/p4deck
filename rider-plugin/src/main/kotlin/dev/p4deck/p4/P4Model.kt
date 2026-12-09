@@ -46,7 +46,13 @@ data class ChangeFile(
     /** Have revision for pending files, the submitted revision for submitted ones. */
     val rev: Int,
     val type: String,
+    /** Head revision of an opened file, when known (0 otherwise). */
+    val headRev: Int = 0,
+    /** An opened file that needs resolving (after a sync, integrate or unshelve). */
+    val unresolved: Boolean = false,
 ) {
+    /** An opened file whose have revision is older than the head. */
+    val isOutdated: Boolean get() = headRev > 0 && rev in 1 until headRev
     val fileName: String get() = depotPath.substringAfterLast('/')
     val directory: String get() = depotPath.substringBeforeLast('/')
     val isAdd: Boolean get() = action == "add" || action == "branch" || action == "move/add" || action == "import"

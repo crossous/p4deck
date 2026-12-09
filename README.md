@@ -23,7 +23,7 @@ the way P4V does, and puts changelists and their diffs one click away.
   your workspace refresh every few seconds, so files opened from the command line appear at once.
 - Scopes like P4V: this workspace, all my workspaces, everyone; a drop-down switches workspace.
 - Filters on description, author, workspace, path or branch, change number, date and shelved state,
-  combined with AND or OR.
+  combined with AND or OR. "Author contains" matches part of a user name or full name.
 - Submitted shows the newest matches, not just matches among the newest changes: when a filter
   can't be run on the server (a description, "contains", OR), older history is read page by page
   until enough match. A time range (any time, last 24 hours … last year) bounds the search;
@@ -31,14 +31,24 @@ the way P4V does, and puts changelists and their diffs one click away.
 - Icons follow P4V: your changes are red with open files and blue without, other workspaces are
   black, submitted ones grey; a folder badge marks shelved files.
 - The usual context menu: new changelist, edit description, move files, shelve / unshelve / delete
-  shelf, revert unchanged, revert, submit, delete, file history, details.
+  shelf, revert unchanged, revert (whole changelist or single files), submit, delete, file history,
+  details.
+- Like P4V, a changelist's shelved files are listed after its open files (collapsed until opened);
+  single shelved files can be diffed, unshelved or deleted from the shelf.
+- **Get Latest Revision** for open files, with P4V's markers: a warning badge on files that are not
+  at the head revision and a red question mark on files that need resolving. **Resolve** offers
+  Merge… (the IDE's three-way merge), auto-resolve, Accept Source and Accept Target; resolves that
+  need no decision (one side changed, or the same change submitted elsewhere) are done right away.
 - **Go to Changelist** by number; the Lookup tab keeps any changelist at hand.
 
 **Diffs**
 - A whole changelist opens as one diff tab, file after file. For pending changes the right side is
   the real workspace file, so Go to Declaration, Find Usages and Rider's semantic highlighting work.
 - Jumping into another file of the changelist opens that file's diff; **Back / Forward** return to
-  where the jump started.
+  where the jump started. The file a diff shows is selected in the P4Deck tab and the Project view.
+- **Open Source File** from the diff (either side) or its tab opens the workspace file at that line.
+- A **P4Deck** submenu on editors, their tabs and the Project view: **Open in Pending Changelist**
+  selects the file in the Pending tab and opens its changelist diff.
 - Enclosing scopes stay pinned at the top; **Changed Symbols** lists the functions and types touched.
 - **Compare with Revision…** diffs a file against any revision in its history, from the changelist
   menu, the editor, its tab or the project view. Compare with Have / Head are there too.

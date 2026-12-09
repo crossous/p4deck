@@ -27,6 +27,8 @@ object P4DeckIcons {
     private val unknown = load("changeUnknown")
     private val submitted = load("changeSubmitted")
     private val shelvedBadge = load("shelvedBadge")
+    private val unresolvedBadge = load("unresolvedBadge")
+    private val outdatedBadge = load("outdatedBadge")
     private val reviewBadges = mapOf(
         "needsReview" to load("reviewBadge"),
         "needsRevision" to load("reviewRevisionBadge"),
@@ -34,6 +36,12 @@ object P4DeckIcons {
     )
     private val closedReviewBadge = load("reviewClosedBadge")
     private val layered = HashMap<List<Icon>, Icon>()
+
+    /** A file icon with P4V's red question mark for a file that needs resolving. */
+    fun unresolved(fileIcon: Icon): Icon = layered.getOrPut(listOf(fileIcon, unresolvedBadge)) { LayeredIcon(fileIcon, unresolvedBadge) }
+
+    /** A file icon with a warning badge for an open file that is not at the head revision. */
+    fun outdated(fileIcon: Icon): Icon = layered.getOrPut(listOf(fileIcon, outdatedBadge)) { LayeredIcon(fileIcon, outdatedBadge) }
 
     /** The badge for a Swarm review in [state]. */
     fun reviewBadge(state: String): Icon = reviewBadges[state] ?: closedReviewBadge
