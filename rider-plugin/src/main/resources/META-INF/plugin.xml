@@ -59,15 +59,16 @@
                     icon="AllIcons.General.Add"/>
             <action id="P4Deck.CompareWithHave" class="dev.p4deck.actions.CompareWithHaveAction"
                     text="Compare with Have Revision" description="Diff the current file against the revision synced to this workspace">
-                <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
-                <add-to-group group-id="EditorPopupMenu" anchor="last"/>
                 <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt shift D"/>
             </action>
             <action id="P4Deck.ShowInChangelistDiff" class="dev.p4deck.diff.ShowInChangelistDiffAction"
-                    text="Show in Changelist Diff" description="Open the diff of the changelist this file is opened in, at the caret line"
-                    icon="AllIcons.Actions.Diff">
-                <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
-                <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+                    text="Open in Pending Changelist" description="Select this file in the Pending tab and open its changelist diff at the caret line"
+                    icon="AllIcons.Vcs.Changelist"/>
+            <action id="P4Deck.OpenDiffSource" class="dev.p4deck.diff.OpenDiffSourceAction"
+                    text="Open Source File" description="Open the workspace file of this diff at the caret line"
+                    icon="AllIcons.Actions.EditSource">
+                <add-to-group group-id="Diff.EditorPopupMenu" anchor="first"/>
+                <add-to-group group-id="EditorTabPopupMenu" anchor="first"/>
             </action>
             <action id="P4Deck.ChangedSymbols" class="dev.p4deck.diff.ChangedSymbolsAction"
                     text="Changed Symbols…" description="Functions and types touched by the changes in this diff"
@@ -75,16 +76,21 @@
             <group id="P4Deck.DiffOptions" class="dev.p4deck.diff.DiffOptionsGroup"
                    text="P4Deck Diff Options" description="P4Deck options for changelist diffs"/>
             <action id="P4Deck.CompareWithHead" class="dev.p4deck.actions.CompareWithHeadAction"
-                    text="Compare with Head Revision" description="Diff the current file against the latest depot revision">
-                <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
-            </action>
+                    text="Compare with Head Revision" description="Diff the current file against the latest depot revision"/>
             <action id="P4Deck.CompareWithRevision" class="dev.p4deck.actions.CompareWithPickedRevisionAction"
                     text="Compare with Revision…" description="Diff the current file against a revision picked from its history"
-                    icon="AllIcons.Actions.Diff">
-                <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
-                <add-to-group group-id="EditorPopupMenu" anchor="last"/>
-                <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
-            </action>
+                    icon="AllIcons.Actions.Diff"/>
+        </group>
+        <!-- The P4Deck submenu of editors, editor tabs and the Project view. -->
+        <group id="P4Deck.FileMenu" text="P4Deck" popup="true" icon="/icons/toolWindow.svg">
+            <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+            <reference ref="P4Deck.ShowInChangelistDiff"/>
+            <separator/>
+            <reference ref="P4Deck.CompareWithHave"/>
+            <reference ref="P4Deck.CompareWithHead"/>
+            <reference ref="P4Deck.CompareWithRevision"/>
         </group>
     </actions>
 </idea-plugin>

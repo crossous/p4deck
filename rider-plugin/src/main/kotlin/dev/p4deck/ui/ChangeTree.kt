@@ -1,5 +1,6 @@
 package dev.p4deck.ui
 
+import com.intellij.icons.AllIcons
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.fileTypes.FileTypeManager
@@ -43,6 +44,21 @@ class FileNode(val file: ChangeFile) : DefaultMutableTreeNode(file) {
     override fun toString(): String = file.fileName
 }
 
+/**
+ * The shelved files of a pending change of this workspace, shown after its open files like P4V.
+ * Collapsed at first; the files are read with `p4 describe -S` when it is expanded.
+ */
+class ShelfNode(val change: Changelist) : DefaultMutableTreeNode(change) {
+    var files: List<ChangeFile>? = null
+    var loading = false
+    override fun toString(): String = "Shelved files"
+}
+
+class ShelvedFileNode(val file: ChangeFile) : DefaultMutableTreeNode(file) {
+    val shelf: ShelfNode? get() = parent as? ShelfNode
+    override fun toString(): String = file.fileName
+}
+
 class MessageNode(val text: String) : DefaultMutableTreeNode(text) {
     override fun toString(): String = text
 }
@@ -76,7 +92,10 @@ class ChangeTree(private val project: Project) {
         TreeSpeedSearch.installOn(component, true) { path -> path.lastPathComponent.toString() }
         component.addTreeWillExpandListener(object : TreeWillExpandListener {
             override fun treeWillExpand(event: TreeExpansionEvent) {
-                (event.path.lastPathComponent as? ChangeNode)?.let(::loadIfNeeded)
+                when (val node = event.path.lastPathComponent) {
+                    is ChangeNode -> loadIfNeeded(node)
+                    is ShelfNode -> loadShelf(node)
+                }
             }
             override fun treeWillCollapse(event: TreeExpansionEvent) {}
         })
@@ -84,16 +103,20 @@ class ChangeTree(private val project: Project) {
             override fun onDoubleClick(event: MouseEvent): Boolean {
                 val node = component.getPathForLocation(event.x, event.y)?.lastPathComponent
                 if (node is FileNode) { showDiff(); return true }
+                if (node is ShelvedFileNode) { showShelfDiff(); return true }
                 if (node is ChangeNode) onChangeDoubleClick?.let { it(node); return true }
                 return false
             }
         }.installOn(component)
         component.addKeyListener(object : KeyAdapter() {
             override fun keyPressed(e: KeyEvent) {
-                if (e.keyCode == KeyEvent.VK_ENTER && component.selectionPath?.lastPathComponent is FileNode) {
-                    showDiff()
-                    e.consume()
+                if (e.keyCode != KeyEvent.VK_ENTER) return
+                when (component.selectionPath?.lastPathComponent) {
+                    is FileNode -> showDiff()
+                    is ShelvedFileNode -> showShelfDiff()
+                    else -> return
                 }
+                e.consume()
             }
         })
     }
@@ -105,6 +128,7 @@ class ChangeTree(private val project: Project) {
     /** Replaces the content, keeping expanded changelists and the selection where possible. */
     fun setChanges(nodes: List<ChangeNode>, message: String? = null) {
         val expanded = expandedNumbers()
+        val expandedShelves = expandedShelfNumbers()
         val selected = selectionKey()
         root.removeAllChildren()
         message?.let { root.add(MessageNode(it)) }
@@ -115,6 +139,7 @@ class ChangeTree(private val project: Project) {
         model.reload()
         for (node in nodes) {
             if (node.change.number in expanded) component.expandPath(TreePath(node.path))
+            if (node.change.number in expandedShelves) shelfOf(node)?.let { component.expandPath(TreePath(it.path)) }
         }
         selected?.let(::restoreSelection)
     }
@@ -143,6 +168,23 @@ class ChangeTree(private val project: Project) {
         return true
     }
 
+    /**
+     * Selects a file of a listed changelist (a shelved file for [shelved]) without taking focus,
+     * for a diff that shows it. Changes whose files are not loaded yet are left alone.
+     */
+    fun revealFile(number: String, depotPath: String, shelved: Boolean): Boolean {
+        val changeNode = changeNodes().firstOrNull { it.change.number == number } ?: return false
+        val shelvedNode = if (shelved) shelfOf(changeNode)?.children()?.toList()?.filterIsInstance<ShelvedFileNode>()
+            ?.firstOrNull { it.file.depotPath == depotPath } else null
+        val target: DefaultMutableTreeNode = shelvedNode
+            ?: changeNode.children().toList().filterIsInstance<FileNode>().firstOrNull { it.file.depotPath == depotPath }
+            ?: return false
+        val path = TreePath(target.path)
+        if (!component.isPathSelected(path)) component.selectionPath = path
+        component.scrollPathToVisible(path)
+        return true
+    }
+
     fun expandAll() = changeNodes().forEach { component.expandPath(TreePath(it.path)) }
 
     private fun fillChildren(node: ChangeNode) {
@@ -152,6 +194,30 @@ class ChangeTree(private val project: Project) {
             details == null -> node.add(MessageNode("Loading…"))
             details.files.isEmpty() -> node.add(MessageNode("No files"))
             else -> details.files.forEach { node.add(FileNode(it)) }
+        }
+        if (details?.kind == ChangeKind.PENDING_LOCAL && node.change.shelved && !node.change.isDefault) {
+            node.add(ShelfNode(node.change).apply { add(MessageNode("Loading…")) })
+        }
+    }
+
+    private fun shelfOf(node: ChangeNode): ShelfNode? = node.children().toList().filterIsInstance<ShelfNode>().firstOrNull()
+
+    private fun loadShelf(node: ShelfNode) {
+        if (node.files != null || node.loading) return
+        node.loading = true
+        val number = node.change.number
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val result = runCatching { P4Service.getInstance(project).shelvedFiles(number) }
+            ApplicationManager.getApplication().invokeLater {
+                node.loading = false
+                node.removeAllChildren()
+                result.onSuccess { files ->
+                    node.files = files
+                    if (files.isEmpty()) node.add(MessageNode("No shelved files")) else files.forEach { node.add(ShelvedFileNode(it)) }
+                }.onFailure { node.add(MessageNode("Error: ${it.message}")) }
+                model.nodeStructureChanged(node)
+                restorePendingShelfSelection(node)
+            }
         }
     }
 
@@ -170,7 +236,33 @@ class ChangeTree(private val project: Project) {
         }
     }
 
-    /** The changelist of the lead selection (the change itself or the parent of a file). */
+    /** The shelf of the selection: a shelf node or shelved files, all of one shelf; else null. */
+    fun selectedShelf(): ShelfNode? {
+        val paths = component.selectionPaths.orEmpty()
+        val shelves = paths.map {
+            when (val n = it.lastPathComponent) {
+                is ShelfNode -> n
+                is ShelvedFileNode -> n.shelf
+                else -> null
+            }
+        }
+        return shelves.distinct().singleOrNull()
+    }
+
+    fun selectedShelvedFiles(): List<ShelvedFileNode> =
+        component.selectionPaths.orEmpty().mapNotNull { it.lastPathComponent as? ShelvedFileNode }
+
+    /** Opens the diff chain of the selected shelf (base revision vs. shelved content), at the selected file. */
+    fun showShelfDiff() {
+        val shelf = selectedShelf() ?: return
+        val files = shelf.files?.takeIf { it.isNotEmpty() } ?: return
+        ChangeDiffs.show(project, ChangeDetails(shelf.change, ChangeKind.SHELVED, files), selectedShelvedFiles().firstOrNull()?.file)
+    }
+
+    /**
+     * The changelist of the lead selection (the change itself or the parent of a file). A shelf
+     * selection has none, so changelist actions such as Revert never act on it.
+     */
     fun selectedChange(): ChangeNode? {
         val node = component.selectionPath?.lastPathComponent ?: return null
         return node as? ChangeNode ?: (node as? FileNode)?.changeNode
@@ -194,18 +286,47 @@ class ChangeTree(private val project: Project) {
     private fun expandedNumbers(): Set<String> =
         changeNodes().filter { component.isExpanded(TreePath(it.path)) }.map { it.change.number }.toSet()
 
-    private fun selectionKey(): Pair<String, String?>? = when (val n = component.selectionPath?.lastPathComponent) {
-        is ChangeNode -> n.change.number to null
-        is FileNode -> n.changeNode?.let { it.change.number to n.file.depotPath }
+    private fun expandedShelfNumbers(): Set<String> =
+        changeNodes().mapNotNull { shelfOf(it) }.filter { component.isExpanded(TreePath(it.path)) }.map { it.change.number }.toSet()
+
+    /** Where the selection was: a change, one of its files, its shelf or a shelved file. */
+    private data class SelectionKey(val number: String, val depotPath: String? = null, val shelf: Boolean = false)
+
+    /** A shelved file to select again once its shelf has reloaded. */
+    private var pendingShelfSelection: SelectionKey? = null
+
+    private fun selectionKey(): SelectionKey? = when (val n = component.selectionPath?.lastPathComponent) {
+        is ChangeNode -> SelectionKey(n.change.number)
+        is FileNode -> n.changeNode?.let { SelectionKey(it.change.number, n.file.depotPath) }
+        is ShelfNode -> SelectionKey(n.change.number, shelf = true)
+        is ShelvedFileNode -> n.shelf?.let { SelectionKey(it.change.number, n.file.depotPath, shelf = true) }
         else -> null
     }
 
-    private fun restoreSelection(key: Pair<String, String?>) {
-        val changeNode = changeNodes().firstOrNull { it.change.number == key.first } ?: return
-        val target = key.second?.let { depot ->
-            changeNode.children().toList().filterIsInstance<FileNode>().firstOrNull { it.file.depotPath == depot }
-        } ?: changeNode
-        component.selectionPath = TreePath((target as DefaultMutableTreeNode).path)
+    private fun restoreSelection(key: SelectionKey) {
+        pendingShelfSelection = null
+        val changeNode = changeNodes().firstOrNull { it.change.number == key.number } ?: return
+        val shelf = if (key.shelf) shelfOf(changeNode) else null
+        val target: DefaultMutableTreeNode = when {
+            shelf != null -> {
+                if (key.depotPath != null) pendingShelfSelection = key
+                shelf
+            }
+            key.depotPath != null ->
+                changeNode.children().toList().filterIsInstance<FileNode>().firstOrNull { it.file.depotPath == key.depotPath } ?: changeNode
+            else -> changeNode
+        }
+        component.selectionPath = TreePath(target.path)
+    }
+
+    /** Selects the shelved file that was selected before a refresh, if the shelf is still selected. */
+    private fun restorePendingShelfSelection(shelf: ShelfNode) {
+        val key = pendingShelfSelection ?: return
+        if (key.number != shelf.change.number) return
+        pendingShelfSelection = null
+        if (component.selectionPath?.lastPathComponent !== shelf) return
+        shelf.children().toList().filterIsInstance<ShelvedFileNode>().firstOrNull { it.file.depotPath == key.depotPath }
+            ?.let { component.selectionPath = TreePath(it.path) }
     }
 
     private class Renderer(
@@ -242,15 +363,49 @@ class ChangeTree(private val project: Project) {
                 }
                 is FileNode -> {
                     val f = value.file
+                    val fileIcon = FileTypeManager.getInstance().getFileTypeByFileName(f.fileName).icon
+                    icon = when {
+                        fileIcon == null -> null
+                        f.unresolved -> P4DeckIcons.unresolved(fileIcon)
+                        f.isOutdated -> P4DeckIcons.outdated(fileIcon)
+                        else -> fileIcon
+                    }
+                    append(f.fileName, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, actionColor(f)))
+                    append("  ${f.directory}", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                    val rev = when {
+                        f.isOutdated -> " #${f.rev} of ${f.headRev}"
+                        f.rev > 0 -> " #${f.rev}"
+                        else -> ""
+                    }
+                    append("  ${f.action}$rev", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+                    if (f.unresolved) append("  needs resolve", SimpleTextAttributes(SimpleTextAttributes.STYLE_SMALLER, CONFLICT))
+                    else if (f.isOutdated) append("  not latest", SimpleTextAttributes(SimpleTextAttributes.STYLE_SMALLER, OUTDATED))
+                    toolTipText = f.depotPath + when {
+                        f.unresolved -> " — needs resolve (right-click → Resolve)"
+                        f.isOutdated -> " — a newer revision #${f.headRev} exists (right-click → Get Latest Revision)"
+                        else -> ""
+                    }
+                }
+                is ShelfNode -> {
+                    icon = AllIcons.Vcs.ShelveSilent
+                    append("Shelved files", SimpleTextAttributes.REGULAR_ATTRIBUTES)
+                    value.files?.let { append("  ${it.size} files", SimpleTextAttributes.GRAYED_ATTRIBUTES) }
+                    toolTipText = "Files shelved in change ${value.change.number}"
+                }
+                is ShelvedFileNode -> {
+                    val f = value.file
                     icon = FileTypeManager.getInstance().getFileTypeByFileName(f.fileName).icon
                     append(f.fileName, SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, actionColor(f)))
                     append("  ${f.directory}", SimpleTextAttributes.GRAYED_ATTRIBUTES)
-                    append("  ${f.action}${if (f.rev > 0) " #${f.rev}" else ""}", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
+                    append("  ${f.action}, shelved", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES)
                     toolTipText = f.depotPath
                 }
                 is MessageNode -> append(value.text, SimpleTextAttributes.GRAYED_ITALIC_ATTRIBUTES)
             }
         }
+
+        private val CONFLICT = JBColor(0xC7222D, 0xE06C75)
+        private val OUTDATED = JBColor(0xA35F00, 0xD9A343)
 
         private fun actionColor(f: ChangeFile): JBColor = when {
             f.isAdd -> JBColor(0x067D17, 0x62B543)

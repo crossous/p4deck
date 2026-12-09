@@ -100,4 +100,33 @@ class ChangeFilterTest {
         assertTrue(out.contains("Files:\n\t//depot/a.cpp"))
         assertFalse(P4Ops.withoutSection(spec, "Files").contains("//depot/a.cpp"))
     }
+
+    private val users = listOf("alice" to "Alice Liddell", "bob" to "Robert Smith", "carol" to "Carol Bobbins")
+
+    @Test
+    fun `author contains matches part of a user name or full name`() {
+        val f = ChangeFilter(listOf(Condition(Field.USER, Op.CONTAINS, "bob"))).resolveAuthors(users)
+        assertEquals(Condition(Field.USER, Op.ONE_OF, "bob,carol"), f.conditions.single())
+        assertEquals(listOf("bob", "carol"), f.pushdown().users)
+        assertFalse(f.matches(change, null))
+        assertTrue(ChangeFilter(listOf(Condition(Field.USER, Op.CONTAINS, "liddell"))).resolveAuthors(users).matches(change, null))
+        assertEquals("alice", ChangeFilter(listOf(Condition(Field.USER, Op.CONTAINS, "lid"))).resolveAuthors(users).pushdown().user)
+        assertFalse(ChangeFilter(listOf(Condition(Field.USER, Op.NOT_CONTAINS, "Alice"))).resolveAuthors(users).matches(change, null))
+    }
+
+    @Test
+    fun `author contains with no matching user matches nothing`() {
+        val f = ChangeFilter(listOf(Condition(Field.USER, Op.CONTAINS, "zed"))).resolveAuthors(users)
+        assertFalse(f.isEmpty)
+        assertFalse(f.matches(change, null))
+        assertEquals(emptyList(), f.pushdown().users)
+    }
+
+    @Test
+    fun `many matching authors are left to the history scan`() {
+        val many = (1..ChangeFilter.MAX_AUTHOR_QUERIES + 1).map { "user$it" to "" }
+        val push = ChangeFilter(listOf(Condition(Field.USER, Op.CONTAINS, "user"))).resolveAuthors(many).pushdown()
+        assertNull(push.users)
+        assertNull(push.user)
+    }
 }

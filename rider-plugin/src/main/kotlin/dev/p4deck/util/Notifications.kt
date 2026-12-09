@@ -10,6 +10,12 @@ fun notifyError(project: Project?, title: String, error: Throwable) {
         .notify(project)
 }
 
+fun notifyWarning(project: Project?, title: String, message: String) {
+    NotificationGroupManager.getInstance().getNotificationGroup("P4Deck")
+        .createNotification(title, message, NotificationType.WARNING)
+        .notify(project)
+}
+
 fun notifyInfo(project: Project?, message: String) {
     NotificationGroupManager.getInstance().getNotificationGroup("P4Deck")
         .createNotification(message, NotificationType.INFORMATION)

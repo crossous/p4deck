@@ -11,7 +11,12 @@ import com.intellij.ui.content.Content
 import com.intellij.ui.content.ContentFactory
 import com.intellij.ui.content.ContentManagerEvent
 import com.intellij.ui.content.ContentManagerListener
+import com.intellij.ide.projectView.ProjectView
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.wm.ToolWindowId
 import dev.p4deck.p4.ChangeDetails
+import dev.p4deck.p4.ChangeFile
+import dev.p4deck.p4.ChangeKind
 import dev.p4deck.query.ChangeFilter
 import dev.p4deck.review.ReviewDocument
 import dev.p4deck.review.ReviewPanel
@@ -108,6 +113,36 @@ class P4DeckUi(private val project: Project) {
     fun showReview(document: ReviewDocument) {
         ReviewStore.getInstance(project).show(document)
         withToolWindow { toolWindow -> reviewContent?.let { toolWindow.contentManager.setSelectedContent(it, true) } }
+    }
+
+    /**
+     * Follows the file a changelist diff shows: selects it in the P4Deck tab in front when that tab
+     * lists the changelist, and [local] in the Project view. Tool windows that are not shown are
+     * left alone, and neither takes the focus.
+     */
+    fun revealDiffFile(details: ChangeDetails, file: ChangeFile, local: VirtualFile?) {
+        val windows = ToolWindowManager.getInstance(project)
+        windows.getToolWindow(TOOL_WINDOW_ID)?.takeIf { it.isVisible }?.let { toolWindow ->
+            val tree = when (val panel = toolWindow.contentManager.selectedContent?.component) {
+                is ChangesPanel -> panel.tree
+                is LookupPanel -> panel.tree
+                else -> null
+            }
+            tree?.revealFile(details.change.number, file.depotPath, details.kind == ChangeKind.SHELVED)
+        }
+        if (local != null && local.isValid && windows.getToolWindow(ToolWindowId.PROJECT_VIEW)?.isVisible == true) {
+            ProjectView.getInstance(project).select(null, local, false)
+        }
+    }
+
+    /** Shows the Pending tab (without taking focus) with a file of a changelist selected. */
+    fun revealInPending(number: String, depotPath: String) {
+        val toolWindow = ToolWindowManager.getInstance(project).getToolWindow(TOOL_WINDOW_ID) ?: return
+        toolWindow.show {
+            pendingContent?.let { toolWindow.contentManager.setSelectedContent(it, false) }
+            val tree = pending?.tree ?: return@show
+            if (!tree.revealFile(number, depotPath, false)) tree.select(number)
+        }
     }
 
     /** Switches to the Submitted tab with the given filter applied. */

@@ -36,6 +36,7 @@ import dev.p4deck.swarm.SwarmOps
 import dev.p4deck.swarm.SwarmService
 import dev.p4deck.util.notifyError
 import dev.p4deck.util.notifyInfo
+import dev.p4deck.util.notifyWarning
 import java.awt.datatransfer.StringSelection
 import java.nio.file.Files
 import javax.swing.Icon
@@ -69,22 +70,122 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
         add(action("New Changelist…", AllIcons.General.Add, { true }) { newChange() })
         add(action("Edit Description…", AllIcons.Actions.Edit, { isLocal && isNumbered && tree.selectedFiles().isEmpty() }) { editDescription() })
         add(action("Move Files to Changelist…", AllIcons.Actions.Forward, { localFiles.isNotEmpty() }) { moveFiles() })
+        add(action("Get Latest Revision", AllIcons.Actions.CheckOut, { isLocal && (localFiles.isNotEmpty() || details?.files?.isNotEmpty() == true) }) { getLatest() })
+        add(resolveGroup())
         addSeparator()
         add(action("Shelve Files", AllIcons.Vcs.ShelveSilent, { isLocal && isNumbered }) { shelve() })
         add(action("Unshelve Files", AllIcons.Vcs.Unshelve, { change?.change?.shelved == true && isNumbered }) { unshelve() })
         add(action("Delete Shelved Files…", AllIcons.Actions.GC, { isLocal && change?.change?.shelved == true }) { deleteShelf() })
+        add(action("Diff Shelved Files", AllIcons.Actions.Diff, { tree.selectedShelf()?.files?.isNotEmpty() == true }) { tree.showShelfDiff() })
+        add(action("Unshelve", AllIcons.Vcs.Unshelve, { tree.selectedShelf() != null }) { unshelveSelected() })
+        add(action("Delete from Shelf…", AllIcons.Actions.GC, { tree.selectedShelf() != null }) { deleteSelectedFromShelf() })
         add(swarmGroup())
         addSeparator()
         add(action("Revert Unchanged Files", AllIcons.Actions.Rollback, { isLocal && tree.selectedFiles().isEmpty() }) { revertUnchanged() })
-        add(action("Revert…", AllIcons.Actions.Rollback, { isLocal }) { revert() })
+        add(object : DumbAwareAction("Revert…", null, AllIcons.Actions.Rollback) {
+            override fun getActionUpdateThread() = ActionUpdateThread.EDT
+            override fun update(e: AnActionEvent) {
+                e.presentation.isEnabled = isLocal
+                val count = localFiles.size
+                e.presentation.text = when {
+                    count == 1 -> "Revert File…"
+                    count > 1 -> "Revert $count Files…"
+                    else -> "Revert Changelist…"
+                }
+            }
+            override fun actionPerformed(e: AnActionEvent) = revert()
+        })
         add(action("Submit…", AllIcons.Actions.Commit, { isLocal && isNumbered && tree.selectedFiles().isEmpty() }) { submit() })
         add(action("Delete Changelist…", AllIcons.Actions.Cancel, { isLocal && isNumbered && details?.files?.isEmpty() == true }) { deleteChange() })
         addSeparator()
         add(action("Copy Change Number", null, { isNumbered }) { copy(change!!.change.number) })
         add(action("Copy Description", null, { change != null }) { copy(change!!.change.description) })
-        add(action("Copy Depot Path", null, { tree.selectedFiles().isNotEmpty() }) {
-            copy(tree.selectedFiles().joinToString("\n") { it.file.depotPath })
+        add(action("Copy Depot Path", null, { tree.selectedFiles().isNotEmpty() || tree.selectedShelvedFiles().isNotEmpty() }) {
+            copy((tree.selectedFiles().map { it.file } + tree.selectedShelvedFiles().map { it.file }).joinToString("\n") { it.depotPath })
         })
+    }
+
+    // Update and resolve ------------------------------------------------------------------------
+
+    /** The files to update or resolve: the selected open files, or all files of the selected change. */
+    private val targetFiles: List<ChangeFile>
+        get() = localFiles.map { it.file }.ifEmpty { if (isLocal && tree.selectedFiles().isEmpty()) details?.files.orEmpty() else emptyList() }
+
+    private val unresolvedFiles get() = targetFiles.filter { it.unresolved }
+
+    private fun resolveGroup() = object : DefaultActionGroup("Resolve", true) {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        override fun update(e: AnActionEvent) {
+            val count = unresolvedFiles.size
+            e.presentation.isEnabled = count > 0
+            e.presentation.text = if (count > 1) "Resolve $count Files" else "Resolve"
+        }
+    }.apply {
+        templatePresentation.icon = AllIcons.Vcs.Merge
+        add(action("Merge…", AllIcons.Vcs.Merge, { unresolvedFiles.size == 1 }) {
+            ResolveMerge.merge(project, unresolvedFiles.single().depotPath)
+        })
+        add(action("Auto Resolve (Accept Merged When No Conflicts)", null, { unresolvedFiles.isNotEmpty() }) { resolve("-am") })
+        addSeparator()
+        add(action("Accept Source (Theirs)", null, { unresolvedFiles.isNotEmpty() }) { resolve("-at") })
+        add(action("Accept Target (Yours)", null, { unresolvedFiles.isNotEmpty() }) { resolve("-ay") })
+    }
+
+    private fun getLatest() {
+        val files = targetFiles.filter { !it.isAdd }.map { it.depotPath }
+        if (files.isEmpty()) return notifyInfo(project, "Newly added files have no depot revision to update to")
+        object : Task.Backgroundable(project, "Getting latest revision", false) {
+            var left = 0
+            override fun run(indicator: ProgressIndicator) {
+                val ops = P4Ops(service)
+                ops.sync(files)
+                indicator.text = "Resolving files that need no decision"
+                left = ops.resolveTrivial(files)
+            }
+            override fun onSuccess() {
+                notifyInfo(project, "Updated ${files.size} file(s)" +
+                    if (left > 0) "; $left need resolving (right-click → Resolve)" else "; nothing to resolve")
+                service.changed()
+            }
+            override fun onThrowable(error: Throwable) {
+                notifyError(project, "Get Latest Revision failed", error)
+                service.changed()
+            }
+        }.queue()
+    }
+
+    private fun resolve(mode: String) {
+        val files = unresolvedFiles.map { it.depotPath }
+        if (files.isEmpty()) return
+        val what = when (mode) {
+            "-at" -> "accept the incoming revision (theirs) for"
+            "-ay" -> "keep the workspace version (yours) of"
+            else -> "auto-resolve"
+        }
+        if (mode == "-at" && Messages.showYesNoDialog(project,
+                "Replace the workspace content of ${files.size} file(s) with the incoming revision? Local edits will be lost.",
+                "Accept Source", Messages.getWarningIcon()) != Messages.YES) return
+        object : Task.Backgroundable(project, "Resolving ${files.size} file(s)", false) {
+            var left: List<String> = emptyList()
+            override fun run(indicator: ProgressIndicator) { left = P4Ops(service).resolve(files, mode) }
+            override fun onSuccess() {
+                val done = files.size - left.size
+                if (left.isEmpty()) {
+                    notifyInfo(project, "Resolved: $what ${files.size} file(s)")
+                } else {
+                    val names = left.take(5).joinToString(", ") { it.substringAfterLast('/') } + if (left.size > 5) ", …" else ""
+                    notifyWarning(project, "${left.size} file(s) still need resolving",
+                        (if (done > 0) "Resolved $done; " else "") +
+                            "$names ${if (left.size == 1) "has" else "have"} conflicting changes that auto-resolve cannot merge. " +
+                            "Use Resolve → Merge… to fix the conflict, or Accept Source / Accept Target.")
+                }
+                service.changed()
+            }
+            override fun onThrowable(error: Throwable) {
+                notifyError(project, "Resolve failed", error)
+                service.changed()
+            }
+        }.queue()
     }
 
     // Swarm -------------------------------------------------------------------------------------
@@ -242,6 +343,29 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
         p4("Deleting shelf of $n") { ops -> ops.deleteShelf(n) }
     }
 
+    /** The shelved files picked in the tree, or null for the whole shelf (the shelf node is selected). */
+    private fun pickedShelvedFiles(): List<String>? =
+        if (tree.component.selectionPaths.orEmpty().any { it.lastPathComponent is ShelfNode }) null
+        else tree.selectedShelvedFiles().map { it.file.depotPath }
+
+    private fun shelfWhat(n: String, files: List<String>?) =
+        if (files == null) "the shelved files of change $n" else if (files.size == 1) files[0].substringAfterLast('/') else "${files.size} shelved files"
+
+    /** Unshelves the picked files (or the whole shelf) into their own change, like P4V's default. */
+    private fun unshelveSelected() {
+        val n = tree.selectedShelf()?.change?.number ?: return
+        val files = pickedShelvedFiles()
+        p4("Unshelving from $n", "Unshelved ${shelfWhat(n, files)} into change $n") { ops -> ops.unshelve(n, n, files) }
+    }
+
+    private fun deleteSelectedFromShelf() {
+        val n = tree.selectedShelf()?.change?.number ?: return
+        val files = pickedShelvedFiles()
+        if (Messages.showYesNoDialog(project, "Delete ${shelfWhat(n, files)} from the shelf of change $n? This cannot be undone.",
+                "Delete Shelved Files", Messages.getWarningIcon()) != Messages.YES) return
+        p4("Deleting shelved files of $n") { ops -> ops.deleteShelf(n, files) }
+    }
+
     private fun revertUnchanged() {
         val n = change!!.change.number
         p4("Reverting unchanged files in $n") { ops -> ops.revertUnchanged(n) }
@@ -284,7 +408,7 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
                 files.forEachIndexed { i, node ->
                     val vFile = paths[node.file.depotPath]?.let { LocalFileSystem.getInstance().refreshAndFindFileByPath(it.replace('\\', '/')) }
                     when {
-                        vFile != null -> OpenFileDescriptor(project, vFile).navigate(i == files.lastIndex)
+                        vFile != null -> dev.p4deck.util.openInEditor(project, vFile, focus = i == files.lastIndex)
                         files.size == 1 && fallback != null -> openRevision(node.file, fallback)
                         else -> notifyError(project, "Cannot open ${node.file.fileName}", P4Exception("${node.file.depotPath} is not in this workspace"))
                     }

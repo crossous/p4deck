@@ -2,6 +2,20 @@
 
 The section of the version being built becomes the plugin's change notes.
 
+## 0.4.0
+
+- Pending: a changelist's shelved files are listed after its open files, like P4V; single shelved
+  files can be diffed, unshelved or deleted from the shelf.
+- Get Latest Revision for open files; files that are not at the head revision get a warning badge,
+  files that need resolving a red question mark. Resolve: Merge… in the IDE's three-way merge,
+  auto-resolve, Accept Source, Accept Target. Resolves that need no decision are done at once, and
+  files auto-resolve had to skip are reported.
+- Revert single files from the changelist menu.
+- Diff: Open Source File from either side or the diff tab; the shown file is selected in the P4Deck
+  tab and the Project view, also on Back / Forward.
+- A P4Deck submenu on editors, tabs and the Project view, with Open in Pending Changelist.
+- Filters: "Author contains" matches part of a user name or full name, and runs on the server.
+
 ## 0.3.2
 
 - Submitted: scrolling near the end of the list loads the next page; a Load More button does the

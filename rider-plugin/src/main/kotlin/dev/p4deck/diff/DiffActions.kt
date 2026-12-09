@@ -1,6 +1,11 @@
 package dev.p4deck.diff
 
+import com.intellij.diff.FrameDiffTool
 import com.intellij.diff.tools.simple.SimpleDiffViewer
+import com.intellij.diff.tools.util.side.TwosideTextDiffViewer
+import com.intellij.openapi.editor.Editor
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.diff.tools.util.DiffDataKeys
 import com.intellij.diff.util.Side
 import com.intellij.icons.AllIcons
@@ -90,6 +95,60 @@ class ChangedSymbolsAction : DumbAwareAction() {
     }
 }
 
+/**
+ * Diff editor and diff tab menus: opens the workspace file of a changelist diff at the caret line.
+ * On the left side the line is moved to the matching line of the right side first.
+ */
+class OpenDiffSourceAction : DumbAwareAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+    /** The diff's file, the editor whose caret line to open and the viewer, from the editor or the tab. */
+    private class Target(val info: P4DeckDiffInfo, val editor: Editor, val viewer: FrameDiffTool.DiffViewer?, val right: Editor?)
+
+    private fun target(e: AnActionEvent): Target? {
+        val project = e.project ?: return null
+        val editor = e.getData(CommonDataKeys.EDITOR)
+        editor?.getUserData(P4DeckDiffInfo.KEY)?.let { info ->
+            val viewer = e.getData(DiffDataKeys.DIFF_VIEWER) as? FrameDiffTool.DiffViewer
+            return Target(info, editor, viewer, viewer?.let { sideEditors(it)[Side.RIGHT] })
+        }
+        val file = e.getData(CommonDataKeys.VIRTUAL_FILE) ?: return null
+        val (info, editors) = DiffSessions.getInstance(project).shownIn(file) ?: return null
+        val shown = editors[Side.RIGHT] ?: editors.values.firstOrNull() ?: return null
+        return Target(info, shown, null, editors[Side.RIGHT])
+    }
+
+    override fun update(e: AnActionEvent) {
+        val target = target(e)
+        e.presentation.isVisible = target != null
+        e.presentation.isEnabled = target != null && !target.info.file.isDelete
+    }
+
+    override fun actionPerformed(e: AnActionEvent) {
+        val project = e.project ?: return
+        val target = target(e) ?: return
+        val info = target.info
+        val editor = target.editor
+        val side = editor.getUserData(P4DeckDiffInfo.SIDE) ?: Side.RIGHT
+        val viewer = target.viewer
+        val caret = editor.caretModel.logicalPosition
+        val line = if (side == Side.LEFT && viewer is TwosideTextDiffViewer) viewer.transferPosition(Side.LEFT, com.intellij.diff.util.LineCol(caret.line, caret.column)).line else caret.line
+        val local = DiffSessions.getInstance(project).localFileOf(info, target.right)
+        if (local != null) {
+            dev.p4deck.util.openInEditor(project, local, line)
+            return
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val path = runCatching { P4Service.getInstance(project).localPaths(listOf(info.file.depotPath))[info.file.depotPath] }.getOrNull()
+            val file = path?.let { LocalFileSystem.getInstance().refreshAndFindFileByPath(it.replace('\\', '/')) }
+            ApplicationManager.getApplication().invokeLater {
+                if (file != null) dev.p4deck.util.openInEditor(project, file, line)
+                else notifyError(project, "Cannot open ${info.file.fileName}", P4Exception("${info.file.depotPath} is not in this workspace"))
+            }
+        }
+    }
+}
+
 /** Diff toolbar menu with the P4Deck diff options. */
 class DiffOptionsGroup : DefaultActionGroup() {
     init {
@@ -124,13 +183,30 @@ class DiffOptionsGroup : DefaultActionGroup() {
     override fun getActionUpdateThread() = ActionUpdateThread.EDT
 }
 
-/** From a normal editor: opens the diff of the changelist the file is opened in, at the caret line. */
+/**
+ * From a normal editor, its tab or the Project view: shows the file in the Pending tab and opens
+ * the diff of the changelist it is opened in, at the caret line. Shown for files the last polled
+ * snapshot lists as opened (for any local file before the first poll).
+ */
 class ShowInChangelistDiffAction : DumbAwareAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
+        val project = e.project
         val file = e.getData(CommonDataKeys.VIRTUAL_FILE)
-        e.presentation.isEnabledAndVisible = e.project != null && file != null && file.isInLocalFileSystem && !file.isDirectory
+        if (project == null || file == null || !file.isInLocalFileSystem || file.isDirectory) {
+            e.presentation.isEnabledAndVisible = false
+            return
+        }
+        val service = P4Service.getInstance(project)
+        val known = service.pending.localPaths.isNotEmpty() || service.pending.changes.isNotEmpty()
+        val opened = service.openedAt(file.path)
+        e.presentation.isEnabledAndVisible = opened != null || !known
+        e.presentation.text = when (val change = opened?.first) {
+            null -> "Open in Pending Changelist"
+            "default" -> "Open in Pending Changelist (default)"
+            else -> "Open in Pending Changelist $change"
+        }
     }
 
     override fun actionPerformed(e: AnActionEvent) {
@@ -145,7 +221,10 @@ class ShowInChangelistDiffAction : DumbAwareAction() {
                 val details = service.describe(stat.change.ifEmpty { "default" })
                 val target: ChangeFile = details.files.firstOrNull { it.depotPath == stat.depotPath }
                     ?: throw P4Exception("${file.name} is not in change ${details.change.number}")
-                ApplicationManager.getApplication().invokeLater { ChangeDiffs.show(project, details, target, line) }
+                ApplicationManager.getApplication().invokeLater {
+                    ChangeDiffs.show(project, details, target, line)
+                    dev.p4deck.ui.P4DeckUi.getInstance(project).revealInPending(details.change.number, target.depotPath)
+                }
             }
 
             override fun onThrowable(error: Throwable) = notifyError(project, "Cannot show changelist diff", error)
