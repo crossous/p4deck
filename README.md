@@ -126,8 +126,13 @@ that builds on it. Formats: [`review/schema`](review/schema).
 
 ## Install
 
-1. Download `p4deck-rider-<version>.zip` from [Releases](../../releases).
-2. In Rider: **Settings | Plugins | ⚙ | Install Plugin from Disk…**, pick the zip, restart.
+1. Install P4Deck from [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/37133-p4deck):
+   click **Install to IDE** on the plugin page, or search for P4Deck in Rider's
+   **Settings | Plugins | Marketplace**. Updates then arrive like any other plugin's.
+   - Without Marketplace access: download `p4deck-rider-<version>.zip` from
+     [Releases](../../releases) and use **Settings | Plugins | ⚙ | Install Plugin from Disk…**.
+     A plugin installed from disk is not updated automatically.
+2. Restart Rider.
 3. Make sure the `p4` command-line client is on `PATH` and the project has a Perforce connection
    (`P4CONFIG`, `p4 set` or environment variables), then open the **P4Deck** tool window.
 
