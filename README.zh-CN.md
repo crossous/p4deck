@@ -101,8 +101,11 @@ cp -r skills/p4-review ~/.claude/skills/   # 或你的 agent 读取 skill 的目
 
 ## 安装
 
-1. 从 [Releases](../../releases) 下载 `p4deck-rider-<版本>.zip`。
-2. 在 Rider 中：**Settings | Plugins | ⚙ | Install Plugin from Disk…**，选择 zip，重启。
+1. 从 [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/37133-p4deck) 安装：在插件页点
+   **Install to IDE**，或在 Rider 的 **Settings | Plugins | Marketplace** 中搜索 P4Deck。之后会像其他插件一样自动收到更新。
+   - 无法访问 Marketplace 时：从 [Releases](../../releases) 下载 `p4deck-rider-<版本>.zip`，用
+     **Settings | Plugins | ⚙ | Install Plugin from Disk…** 安装。从磁盘安装的插件不会自动更新。
+2. 重启 Rider。
 3. 确认 `p4` 命令行客户端在 `PATH` 中，工程有 Perforce 连接配置（`P4CONFIG`、`p4 set` 或环境变量），
    然后打开 **P4Deck** 工具窗口。
 
