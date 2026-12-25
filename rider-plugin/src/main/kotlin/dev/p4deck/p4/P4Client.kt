@@ -41,6 +41,10 @@ class P4Client(
         return String(out, Charsets.UTF_8)
     }
 
+    /** A Perforce setting as configured for this folder (`p4 set`), or "" when it is not set. */
+    fun setting(name: String): String =
+        runText("set", "-q", name).lineSequence().firstOrNull { it.startsWith("$name=") }?.substringAfter('=')?.trim().orEmpty()
+
     /** Runs `p4 print -q` for one file revision and returns the raw bytes. */
     fun print(fileSpec: String): ByteArray = exec(listOf("print", "-q", fileSpec), null)
 

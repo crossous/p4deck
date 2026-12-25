@@ -1,6 +1,7 @@
 package dev.p4deck.diff
 
 import com.intellij.diff.FrameDiffTool
+import com.intellij.diff.tools.fragmented.UnifiedDiffViewer
 import com.intellij.diff.tools.simple.SimpleDiffViewer
 import com.intellij.diff.tools.util.side.TwosideTextDiffViewer
 import com.intellij.openapi.editor.Editor
@@ -103,19 +104,23 @@ class OpenDiffSourceAction : DumbAwareAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.EDT
 
     /** The diff's file, the editor whose caret line to open and the viewer, from the editor or the tab. */
-    private class Target(val info: P4DeckDiffInfo, val editor: Editor, val viewer: FrameDiffTool.DiffViewer?, val right: Editor?)
+    private class Target(val info: P4DeckDiffInfo, val editor: Editor, val viewer: FrameDiffTool.DiffViewer?)
 
     private fun target(e: AnActionEvent): Target? {
         val project = e.project ?: return null
         val editor = e.getData(CommonDataKeys.EDITOR)
         editor?.getUserData(P4DeckDiffInfo.KEY)?.let { info ->
             val viewer = e.getData(DiffDataKeys.DIFF_VIEWER) as? FrameDiffTool.DiffViewer
-            return Target(info, editor, viewer, viewer?.let { sideEditors(it)[Side.RIGHT] })
+            return Target(info, editor, viewer)
+        }
+        (e.getData(DiffDataKeys.DIFF_VIEWER) as? UnifiedDiffViewer)?.let { viewer ->
+            viewer.request.getUserData(P4DeckDiffInfo.KEY)?.let { return Target(it, viewer.editor, viewer) }
         }
         val file = e.getData(CommonDataKeys.VIRTUAL_FILE) ?: return null
-        val (info, editors) = DiffSessions.getInstance(project).shownIn(file) ?: return null
-        val shown = editors[Side.RIGHT] ?: editors.values.firstOrNull() ?: return null
-        return Target(info, shown, null, editors[Side.RIGHT])
+        val (info, viewer) = DiffSessions.getInstance(project).shownIn(file) ?: return null
+        if (viewer is UnifiedDiffViewer) return Target(info, viewer.editor, viewer)
+        val editors = sideEditors(viewer)
+        return Target(info, editors[Side.RIGHT] ?: editors.values.firstOrNull() ?: return null, viewer)
     }
 
     override fun update(e: AnActionEvent) {
@@ -132,8 +137,13 @@ class OpenDiffSourceAction : DumbAwareAction() {
         val side = editor.getUserData(P4DeckDiffInfo.SIDE) ?: Side.RIGHT
         val viewer = target.viewer
         val caret = editor.caretModel.logicalPosition
-        val line = if (side == Side.LEFT && viewer is TwosideTextDiffViewer) viewer.transferPosition(Side.LEFT, com.intellij.diff.util.LineCol(caret.line, caret.column)).line else caret.line
-        val local = DiffSessions.getInstance(project).localFileOf(info, target.right)
+        val line = when {
+            viewer is UnifiedDiffViewer -> viewer.transferLineFromOneside(Side.RIGHT, caret.line)
+            side == Side.LEFT && viewer is TwosideTextDiffViewer ->
+                viewer.transferPosition(Side.LEFT, com.intellij.diff.util.LineCol(caret.line, caret.column)).line
+            else -> caret.line
+        }
+        val local = DiffSessions.getInstance(project).localFileOf(info, viewer?.let(::rightDocument))
         if (local != null) {
             dev.p4deck.util.openInEditor(project, local, line)
             return

@@ -2,6 +2,7 @@ package dev.p4deck.ui
 
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
+import com.intellij.ide.actions.RevealFileAction
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.CommonShortcuts
@@ -26,6 +27,7 @@ import dev.p4deck.p4.Changelist
 import dev.p4deck.p4.P4Exception
 import dev.p4deck.p4.P4Ops
 import dev.p4deck.p4.P4Service
+import dev.p4deck.p4.P4V
 import dev.p4deck.query.ChangeFilter
 import dev.p4deck.query.Condition
 import dev.p4deck.query.Field
@@ -39,6 +41,7 @@ import dev.p4deck.util.notifyInfo
 import dev.p4deck.util.notifyWarning
 import java.awt.datatransfer.StringSelection
 import java.nio.file.Files
+import java.nio.file.Path
 import javax.swing.Icon
 
 /** The changelist context menu, modelled on P4V's. */
@@ -56,6 +59,7 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
         add(action("Open Source File", AllIcons.Actions.EditSource, { tree.selectedFiles().isNotEmpty() }) { openFiles() }.also {
             it.registerCustomShortcutSet(CommonShortcuts.getEditSource(), tree.component)
         })
+        add(openInGroup())
         add(action("Compare with Revision…", AllIcons.Actions.Diff, { revisionCompareTarget() != null }) { compareWithRevision() })
         add(action("Open This Revision (Read-only)", AllIcons.Actions.Preview, { tree.selectedFiles().size == 1 && revisionSpec() != null }) { openRevision() })
         add(action("Changelist Details…", AllIcons.Actions.Properties, { change != null }) { showDetails() })
@@ -103,6 +107,44 @@ class ChangeActions(private val project: Project, private val tree: ChangeTree) 
         add(action("Copy Depot Path", null, { tree.selectedFiles().isNotEmpty() || tree.selectedShelvedFiles().isNotEmpty() }) {
             copy((tree.selectedFiles().map { it.file } + tree.selectedShelvedFiles().map { it.file }).joinToString("\n") { it.depotPath })
         })
+    }
+
+    // Open In -----------------------------------------------------------------------------------
+
+    /** The one file Open In acts on: an open, submitted or shelved file. */
+    private val openInFile: ChangeFile?
+        get() = (tree.selectedFiles().map { it.file } + tree.selectedShelvedFiles().map { it.file }).singleOrNull()
+            ?.takeIf { tree.component.selectionCount == 1 }
+
+    private fun openInGroup() = object : DefaultActionGroup("Open In", true) {
+        override fun getActionUpdateThread() = ActionUpdateThread.EDT
+        override fun update(e: AnActionEvent) {
+            // Nothing in it applies to a changelist, so it only shows for files.
+            e.presentation.isVisible = tree.selectedFiles().isNotEmpty() || tree.selectedShelvedFiles().isNotEmpty()
+            e.presentation.isEnabled = openInFile != null
+        }
+    }.apply {
+        add(action("P4V Workspace", null, { openInFile != null }) {
+            withLocalPath { P4V.selectFile(project, it) }
+        })
+        add(action("P4V Depot", null, { openInFile != null }) { P4V.selectFile(project, openInFile!!.depotPath) })
+        add(action(RevealFileAction.getFileManagerName(), AllIcons.Actions.MenuOpen, { openInFile != null }) {
+            withLocalPath { path ->
+                val file = Path.of(path)
+                if (Files.exists(file)) RevealFileAction.openFile(file)
+                else notifyError(project, "Cannot show the file", P4Exception("$path does not exist in the workspace"))
+            }
+        })
+    }
+
+    /** Looks up the workspace path of the Open In file in the background and passes it to [body]. */
+    private fun withLocalPath(body: (String) -> Unit) {
+        val depotPath = openInFile?.depotPath ?: return
+        ApplicationManager.getApplication().executeOnPooledThread {
+            runCatching {
+                body(service.localPaths(listOf(depotPath))[depotPath] ?: throw P4Exception("$depotPath is not in this workspace"))
+            }.onFailure { notifyError(project, "Cannot open ${depotPath.substringAfterLast('/')}", it) }
+        }
     }
 
     // Update and resolve ------------------------------------------------------------------------

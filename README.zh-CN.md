@@ -29,6 +29,7 @@ changelist 和它的 diff 一键可达。
   有 shelve 时带文件夹角标。
 - 熟悉的右键菜单：新建 CL、编辑描述、移动文件、shelve / unshelve / 删除 shelf、revert unchanged、revert、
   提交、删除、文件历史、详情。
+- **Open In**：在 P4V 的 Workspace / Depot 树或系统文件管理器中定位文件。
 - **Go to Changelist** 按编号直达；Lookup 页签可以随手放任意 CL。
 
 **Diff**

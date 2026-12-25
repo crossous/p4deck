@@ -39,6 +39,7 @@ the way P4V does, and puts changelists and their diffs one click away.
   at the head revision and a red question mark on files that need resolving. **Resolve** offers
   Merge… (the IDE's three-way merge), auto-resolve, Accept Source and Accept Target; resolves that
   need no decision (one side changed, or the same change submitted elsewhere) are done right away.
+- **Open In** shows a file in P4V's Workspace or Depot tree or in the system file manager.
 - **Go to Changelist** by number; the Lookup tab keeps any changelist at hand.
 
 **Diffs**

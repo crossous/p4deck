@@ -2,6 +2,12 @@
 
 The section of the version being built becomes the plugin's change notes.
 
+## 0.5.0
+
+- Open In menu for files: shows a file in P4V's Workspace or Depot tree or in the system file manager.
+- The P4Deck tab and the Project view also follow the shown file in the unified diff viewer and for
+  binary files; Open Source File works in the unified viewer too.
+
 ## 0.4.0
 
 - Pending: a changelist's shelved files are listed after its open files, like P4V; single shelved
