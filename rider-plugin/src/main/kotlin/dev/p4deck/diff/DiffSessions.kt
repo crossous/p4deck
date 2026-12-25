@@ -7,6 +7,8 @@ import com.intellij.diff.editor.ChainDiffVirtualFile
 import com.intellij.diff.editor.DiffEditorViewerFileEditor
 import com.intellij.diff.impl.CacheDiffRequestChainProcessor
 import com.intellij.diff.requests.DiffRequest
+import com.intellij.diff.tools.fragmented.UnifiedDiffViewer
+import com.intellij.diff.tools.util.base.DiffViewerBase
 import com.intellij.diff.tools.util.side.OnesideTextDiffViewer
 import com.intellij.diff.tools.util.side.TwosideTextDiffViewer
 import com.intellij.diff.util.DiffUserDataKeys
@@ -20,6 +22,7 @@ import com.intellij.openapi.actionSystem.ex.AnActionListener
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.editor.EditorFactory
 import com.intellij.openapi.editor.ex.EditorEx
@@ -88,7 +91,7 @@ class DiffSessions(private val project: Project) : Disposable {
 
     /** The viewer a changelist diff shows now and its file; kept apart from [Session] because the
      *  first viewer is created before the tab's session is registered. */
-    private class Shown(val viewer: WeakReference<FrameDiffTool.DiffViewer>, val depotPath: String)
+    private class Shown(val viewer: WeakReference<FrameDiffTool.DiffViewer>, val info: P4DeckDiffInfo)
 
     private data class Intent(val info: P4DeckDiffInfo, val time: Long)
 
@@ -251,8 +254,8 @@ class DiffSessions(private val project: Project) : Disposable {
         val index = session.details.files.indexOfFirst { it.depotPath == target.depotPath }
         if (index < 0) return true
         val current = shown[key]
-        val viewer = current?.viewer?.get()?.takeUnless { v -> sideEditors(v).values.any { it.isDisposed } }
-        if (current?.depotPath == target.depotPath && viewer != null) {
+        val viewer = current?.viewer?.get()?.takeUnless(::isDisposed)
+        if (current?.info?.file?.depotPath == target.depotPath && viewer != null) {
             line?.let { scrollViewer(viewer, it - 1, side) }
         } else {
             line?.let { pendingScroll[key to target.depotPath] = side to it - 1 }
@@ -268,9 +271,24 @@ class DiffSessions(private val project: Project) : Disposable {
 
     /** Called by [P4DeckDiffExtension] for every viewer of a P4Deck diff request. */
     fun viewerCreated(info: P4DeckDiffInfo, viewer: FrameDiffTool.DiffViewer, request: DiffRequest) {
+        shown[info.sessionKey] = Shown(WeakReference(viewer), info)
+        // Every kind of viewer: also the unified one and viewers without text (binary files).
+        ApplicationManager.getApplication().invokeLater({ reveal(info, viewer) }, project.disposed)
+        if (viewer is UnifiedDiffViewer) {
+            // Its one editor mixes both sides; the viewer maps the line itself once the diff is computed.
+            val key = info.sessionKey to info.file.depotPath
+            pendingPlace.remove(key)?.let { place ->
+                val document = viewer.getDocument(place.side)
+                val line = document.getLineNumber(place.offset.coerceIn(0, document.textLength))
+                request.putUserData(DiffUserDataKeys.SCROLL_TO_LINE, Pair.create(place.side, line))
+            }
+            pendingScroll.remove(key)?.let { (side, line) ->
+                request.putUserData(DiffUserDataKeys.SCROLL_TO_LINE, Pair.create(side, line))
+            }
+            return
+        }
         val editors = sideEditors(viewer)
         if (editors.isEmpty()) return
-        shown[info.sessionKey] = Shown(WeakReference(viewer), info.file.depotPath)
         pendingPlace.remove(info.sessionKey to info.file.depotPath)?.let { place ->
             val editor = editors[place.side] ?: editors.values.first()
             val document = editor.document
@@ -282,7 +300,6 @@ class DiffSessions(private val project: Project) : Disposable {
             request.putUserData(DiffUserDataKeys.SCROLL_TO_LINE, Pair.create(side, line))
             ApplicationManager.getApplication().invokeLater { scrollViewer(viewer, line, side) }
         }
-        ApplicationManager.getApplication().invokeLater({ reveal(info, editors[Side.RIGHT]) }, project.disposed)
         for ((side, editor) in editors) {
             editor.putUserData(P4DeckDiffInfo.KEY, info)
             editor.putUserData(P4DeckDiffInfo.SIDE, side)
@@ -304,34 +321,41 @@ class DiffSessions(private val project: Project) : Disposable {
     }
 
     /** The workspace file of a diff: the right side's document when it is the local file, else from `p4 where`. */
-    fun localFileOf(info: P4DeckDiffInfo, right: Editor?): VirtualFile? =
-        right?.let { FileDocumentManager.getInstance().getFile(it.document) }?.takeIf { it.isInLocalFileSystem }
+    fun localFileOf(info: P4DeckDiffInfo, right: Document?): VirtualFile? =
+        right?.let { FileDocumentManager.getInstance().getFile(it) }?.takeIf { it.isInLocalFileSystem }
             ?: sessions[info.sessionKey]?.localPaths?.get(info.file.depotPath)
                 ?.let { LocalFileSystem.getInstance().findFileByPath(it.replace('\\', '/')) }
 
     /** Selects the file a diff shows in the P4Deck tree and the Project view. */
-    private fun reveal(info: P4DeckDiffInfo, right: Editor?) {
-        if (right?.isDisposed == true) return
-        P4DeckUi.getInstance(project).revealDiffFile(info.details, info.file, localFileOf(info, right))
+    private fun reveal(info: P4DeckDiffInfo, viewer: FrameDiffTool.DiffViewer) {
+        if (isDisposed(viewer)) return
+        P4DeckUi.getInstance(project).revealDiffFile(info.details, info.file, localFileOf(info, rightDocument(viewer)))
     }
 
-    /** The file a changelist diff tab shows now and the editors of its sides. */
-    fun shownIn(file: VirtualFile): kotlin.Pair<P4DeckDiffInfo, Map<Side, EditorEx>>? {
+    private fun isDisposed(viewer: FrameDiffTool.DiffViewer): Boolean =
+        (viewer as? DiffViewerBase)?.isDisposed == true || sideEditors(viewer).values.any { it.isDisposed }
+
+    /** The file a changelist diff tab shows now and its viewer. */
+    fun shownIn(file: VirtualFile): kotlin.Pair<P4DeckDiffInfo, FrameDiffTool.DiffViewer>? {
         if (file !is ChainDiffVirtualFile) return null
         val key = sessions.entries.firstOrNull { it.value.file == file }?.key ?: return null
-        val viewer = shown[key]?.viewer?.get() ?: return null
-        val editors = sideEditors(viewer).filterValues { !it.isDisposed }
-        val info = editors.values.firstNotNullOfOrNull { it.getUserData(P4DeckDiffInfo.KEY) } ?: return null
-        return info to editors
+        val current = shown[key] ?: return null
+        val viewer = current.viewer.get()?.takeUnless(::isDisposed) ?: return null
+        return current.info to viewer
     }
 
     /** A changelist diff tab came to the front: reveal the file it shows. */
     private fun revealTab(file: ChainDiffVirtualFile) {
-        val (info, editors) = shownIn(file) ?: return
-        reveal(info, editors[Side.RIGHT])
+        val (info, viewer) = shownIn(file) ?: return
+        reveal(info, viewer)
     }
 
     private fun scrollViewer(viewer: FrameDiffTool.DiffViewer, line: Int, side: Side = Side.RIGHT) {
+        if (viewer is UnifiedDiffViewer) {
+            viewer.scrollToLine(side, line)
+            viewer.editor.contentComponent.requestFocusInWindow()
+            return
+        }
         val editors = sideEditors(viewer)
         val editor = editors[side]?.takeIf { it.document.textLength > 0 } ?: editors[side.other()] ?: editors[side] ?: return
         if (editor.isDisposed) return
@@ -400,9 +424,9 @@ class P4DeckDiffExtension : DiffExtension() {
     override fun onViewerCreated(viewer: FrameDiffTool.DiffViewer, context: DiffContext, request: DiffRequest) {
         val info = request.getUserData(P4DeckDiffInfo.KEY) ?: return
         val project = context.project ?: return
+        DiffSessions.getInstance(project).viewerCreated(info, viewer, request)
         val editors = sideEditors(viewer).values.toList()
         if (editors.isEmpty()) return
-        DiffSessions.getInstance(project).viewerCreated(info, viewer, request)
         val settings = P4DeckSettings.getInstance().state
         if (ScopeScanner.supports(info.file.fileName)) {
             // Rider's own symbol colors reach the workspace side of a pending change once Rider has
@@ -424,3 +448,7 @@ internal fun sideEditors(viewer: FrameDiffTool.DiffViewer): Map<Side, EditorEx> 
     is OnesideTextDiffViewer -> viewer.editors.firstOrNull()?.let { mapOf(viewer.side to it) }.orEmpty()
     else -> emptyMap()
 }
+
+/** The document of the right side, also of a unified viewer (whose editor shows a merged text). */
+internal fun rightDocument(viewer: FrameDiffTool.DiffViewer): Document? =
+    if (viewer is UnifiedDiffViewer) viewer.getDocument(Side.RIGHT) else sideEditors(viewer)[Side.RIGHT]?.document
